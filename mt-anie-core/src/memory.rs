@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// MT-ANIE Memory v0.1: one trusted Store object/SQLite connection per thread.
 pub struct Memory {
@@ -96,6 +96,8 @@ impl Memory {
             deadline: Option<Instant>,
             cancelled: Option<&'a dyn Fn() -> bool>,
             stopped: bool,
+            busy_start: Instant,
+            busy_timeout: Duration,
             panic: Option<Box<dyn Any + Send>>,
         }
         impl State<'_> {
@@ -107,6 +109,10 @@ impl Memory {
                     .deadline
                     .map(|d| Instant::now() >= d)
                     .unwrap_or(false);
+                if deadline_hit {
+                    self.stopped = true;
+                    return true;
+                }
                 let cancelled_hit = match self.cancelled {
                     Some(predicate) => {
                         match catch_unwind(AssertUnwindSafe(predicate)) {
@@ -119,7 +125,7 @@ impl Memory {
                     }
                     None => false,
                 };
-                self.stopped = deadline_hit || cancelled_hit;
+                self.stopped = cancelled_hit;
                 self.stopped
             }
             fn resume_panic(&mut self) {
@@ -135,7 +141,27 @@ impl Memory {
             state.halt() as i32
         }
 
+        // The VM progress callback is not invoked while SQLite waits
+        // for a file lock. Use the same stop predicate during that wait.
+        extern "C" fn busy(arg: *mut c_void, attempts: i32) -> i32 {
+            let state = unsafe { &mut *(arg as *mut State) };
+            if attempts == 0 {
+                state.busy_start = Instant::now();
+            }
+            if state.stopped || state.halt() {
+                return 0;
+            }
+            let remaining = state.busy_timeout.saturating_sub(state.busy_start.elapsed());
+            if remaining.is_zero() {
+                return 0;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
+            1
+        }
+
         let mut state = State {
+            busy_start: Instant::now(),
+            busy_timeout: self.store.db.busy_timeout(),
             deadline,
             cancelled,
             stopped: false,
@@ -148,11 +174,9 @@ impl Memory {
         // SAFETY: `state` outlives the installed handler; the handler
         // is uninstalled below on every path, including panic.
         unsafe {
-            self.store.db.set_progress_handler(
-                512,
-                Some(handler),
-                &mut state as *mut _ as *mut c_void,
-            );
+            let arg = &mut state as *mut _ as *mut c_void;
+            self.store.db.set_busy_handler(busy, arg)?;
+            self.store.db.set_progress_handler(512, Some(handler), arg);
         }
         let result = catch_unwind(AssertUnwindSafe(|| self.search(access, query)));
         // SAFETY: uninstalling; no handler argument is dereferenced after.
@@ -161,17 +185,18 @@ impl Memory {
                 .db
                 .set_progress_handler(0, None, std::ptr::null_mut());
         }
+        self.store.db.restore_busy_timeout()?;
         state.resume_panic();
         match result {
             Ok(Ok(r)) => {
-                if state.halt() {
+                if state.stopped || state.halt() {
                     state.resume_panic();
                     Err(Error::QueryStopped)
                 } else {
                     Ok(r)
                 }
             }
-            Ok(Err(Error::Sqlite(msg))) if state.stopped && msg == "interrupted" => {
+            Ok(Err(Error::Sqlite(_))) if state.stopped => {
                 Err(Error::QueryStopped)
             }
             Ok(Err(e)) => Err(e),
@@ -228,6 +253,7 @@ impl GroupedMemory {
 
 #[cfg(test)]
 mod tests {
+    mod limits;
     use super::*;
     use crate::types::SearchPolicy;
     use std::cell::Cell;

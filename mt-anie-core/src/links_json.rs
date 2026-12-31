@@ -25,6 +25,8 @@
 //! the link is bound into a query); we reject it at parse time with a
 //! ValueError instead of substituting a replacement character.
 
+mod encoding;
+pub(crate) use encoding::decode;
 use crate::types::{Error, Result};
 
 /// json.dumps with ensure_ascii=True (Python default): `["k1", "k2"]`.
@@ -253,6 +255,14 @@ impl Parser {
                     self.pos += 1;
                 }
             }
+        }
+        // CPython 3.12's default decimal conversion limit applies even
+        // when the value is later discarded by tuple(dict).
+        let digits = self.pos - start - usize::from(self.chars[start] == '-');
+        if !is_float && digits > 4300 {
+            return Err(Error::Value(format!(
+                "Exceeds the limit (4300 digits) for integer string conversion: value has {digits} digits"
+            )));
         }
         Ok(if is_float { Value::Float } else { Value::Int })
     }

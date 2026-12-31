@@ -127,8 +127,7 @@ impl Storage {
     /// - links is parsed first (argument evaluation), with full
     ///   `tuple(json.loads(...))` semantics (see links_json);
     /// - a BLOB links value is parsed as JSON bytes, as Python's
-    ///   `json.loads(bytes)` does (UTF-8; Python also auto-detects
-    ///   UTF-16/32 by BOM, which we do not);
+    ///   `json.loads(bytes)` does (UTF-8, UTF-16 or UTF-32);
     /// - uid/body/key must be TEXT with valid UTF-8 (invalid UTF-8 is
     ///   the sqlite decode error Python raises; a non-TEXT value
     ///   fails the corresponding Evidence check, as a non-str does);
@@ -153,13 +152,7 @@ impl Storage {
         let links_value = col(5)?;
         let links_text: String = match links_value {
             Value::Text(_) => links_value.as_text()?.unwrap_or_default().to_string(),
-            Value::Blob(bytes) => String::from_utf8(bytes.clone()).map_err(|_| {
-                Error::Value(
-                    "the JSON object must be str, bytes or bytearray, \
-                     not invalid UTF-8 bytes"
-                        .into(),
-                )
-            })?,
+            Value::Blob(bytes) => links_json::decode(bytes)?,
             other => {
                 return Err(Error::Type(format!(
                     "the JSON object must be str, bytes or bytearray, not {}",
@@ -349,6 +342,7 @@ pub(crate) fn fts_query(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod read_contracts;
     use super::*;
     use crate::types::{Mode, SearchPolicy};
     use std::time::{Duration, Instant};
@@ -422,13 +416,15 @@ mod tests {
         // unlike a byte-absence check, which the default masks.
         let path = tempdb("pragma-flip");
         let db = Connection::open(&path).unwrap();
-        db.exec_script("PRAGMA secure_delete=OFF; PRAGMA foreign_keys=OFF;")
+        db.exec_script("PRAGMA secure_delete=OFF; PRAGMA foreign_keys=OFF; PRAGMA trusted_schema=ON;")
             .unwrap();
         let before = db.query("PRAGMA secure_delete", &[]).unwrap();
         assert_eq!(before[0].values[0].as_int(), Some(0));
         Storage::apply_connection_pragmas(&db).unwrap();
         let after = db.query("PRAGMA secure_delete", &[]).unwrap();
         assert_eq!(after[0].values[0].as_int(), Some(1));
+        let trusted = db.query("PRAGMA trusted_schema", &[]).unwrap();
+        assert_eq!(trusted[0].values[0].as_int(), Some(0));
         let fk = db.query("PRAGMA foreign_keys", &[]).unwrap();
         assert_eq!(fk[0].values[0].as_int(), Some(1));
     }

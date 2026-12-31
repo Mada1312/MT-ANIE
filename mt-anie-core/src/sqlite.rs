@@ -4,7 +4,7 @@
 //! No external crates.
 
 use crate::types::{Error, Result};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -76,6 +76,11 @@ extern "C" {
     fn sqlite3_finalize(stmt: *mut Stmt) -> c_int;
     fn sqlite3_last_insert_rowid(db: *mut Db) -> i64;
     fn sqlite3_errmsg(db: *mut Db) -> *const c_char;
+    fn sqlite3_busy_handler(
+        db: *mut Db,
+        handler: Option<extern "C" fn(*mut c_void, c_int) -> c_int>,
+        arg: *mut c_void,
+    ) -> c_int;
     fn sqlite3_busy_timeout(db: *mut Db, ms: c_int) -> c_int;
     fn sqlite3_libversion() -> *const c_char;
     fn sqlite3_progress_handler(
@@ -174,6 +179,7 @@ pub(crate) struct Row {
 }
 
 pub(crate) struct Connection {
+    timeout_ms: Cell<i32>,
     db: *mut Db,
     /// Prepared-statement cache keyed by SQL text. Python's sqlite3
     /// caches statements internally; without this, every insert paid
@@ -201,6 +207,7 @@ impl Connection {
             return Err(Error::Sqlite(msg));
         }
         let conn = Self {
+            timeout_ms: Cell::new(0),
             db,
             cache: RefCell::new(HashMap::new()),
         };
@@ -213,7 +220,31 @@ impl Connection {
         if rc != SQLITE_OK {
             return Err(self.err(rc));
         }
+        self.timeout_ms.set(ms.max(0));
         Ok(())
+    }
+
+    pub(crate) fn busy_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_ms.get() as u64)
+    }
+
+    /// # Safety
+    /// The callback argument must live until restore_busy_timeout, and
+    /// the callback must catch any panic before crossing the C boundary.
+    pub(crate) unsafe fn set_busy_handler(
+        &self,
+        handler: extern "C" fn(*mut c_void, c_int) -> c_int,
+        arg: *mut c_void,
+    ) -> Result<()> {
+        let rc = sqlite3_busy_handler(self.db, Some(handler), arg);
+        if rc != SQLITE_OK {
+            return Err(self.err(rc));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_busy_timeout(&self) -> Result<()> {
+        self.set_busy_timeout_ms(self.timeout_ms.get())
     }
 
     fn err(&self, rc: c_int) -> Error {

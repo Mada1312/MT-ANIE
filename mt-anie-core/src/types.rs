@@ -530,6 +530,13 @@ mod tests {
     }
 
     #[test]
+    fn fts_keeps_first_32_distinct_words() {
+        let words: Vec<_> = (0..34).map(|i| format!("Z{i}")).collect();
+        let input = format!("Z0_Z0 {}", words.join(" "));
+        assert_eq!(fts_words(&input), words[..32]);
+    }
+
+    #[test]
     fn terms_count_samples() {
         // Verified against Python TERMS.findall lengths.
         assert_eq!(terms_count("hello world"), 2);
