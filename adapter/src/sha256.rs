@@ -160,11 +160,21 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 /// and the exact number of bytes read. The whole file is never held in
 /// memory.
 pub fn hash_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
+    Ok(hash_until(path, &|| false)?.expect("unconditional file hash"))
+}
+
+pub(crate) fn hash_until(
+    path: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> std::io::Result<Option<([u8; 32], u64)>> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
+        if stopped() {
+            return Ok(None);
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -172,7 +182,7 @@ pub fn hash_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
         hasher.update(&buf[..n]);
         total += n as u64;
     }
-    Ok((hasher.finalize(), total))
+    Ok(Some((hasher.finalize(), total)))
 }
 
 pub fn hex(bytes: &[u8]) -> String {

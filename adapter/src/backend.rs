@@ -74,6 +74,9 @@
 //!   channel and its pipe and then blocks, instead of growing adapter
 //!   memory without limit.
 
+mod frames;
+use frames::Ack;
+
 use crate::contract::{GenerateEvent, GenerateRequest, Refusal, BYTE_VOCAB};
 use crate::json::{self, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -277,21 +280,37 @@ struct WriteMsg {
 /// `generate`, `cancel`, or the server.
 struct ChildGen {
     writer_tx: mpsc::SyncSender<WriteMsg>,
-    child: Mutex<Child>,
+    child: Mutex<Option<Child>>,
     rx: Mutex<mpsc::Receiver<LineMsg>>,
     reader: Mutex<Option<std::thread::JoinHandle<()>>>,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     loaded_model: Mutex<Option<String>>,
 }
 
-impl Drop for ChildGen {
-    fn drop(&mut self) {
-        if let Ok(mut child) = self.child.try_lock() {
+impl ChildGen {
+    fn alive(&self) -> bool {
+        let mut slot = lock(&self.child);
+        if let Some(child) = slot.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                return true;
+            }
+            // A dead leader may have left descendants holding both pipes.
+            kill_tree(child);
+            *slot = None;
+        }
+        false
+    }
+
+    fn terminate(&self) {
+        if let Some(mut child) = lock(&self.child).take() {
             kill_tree(&mut child);
         }
-        // Reader/writer threads are detached: they end when the killed
-        // process group's pipes close. Joining here could block, so we
-        // never join.
+    }
+}
+
+impl Drop for ChildGen {
+    fn drop(&mut self) {
+        self.terminate();
     }
 }
 
@@ -399,7 +418,7 @@ impl ProcessBackend {
         let writer = std::thread::spawn(move || writer_loop(stdin, writer_rx));
         Ok(Arc::new(ChildGen {
             writer_tx,
-            child: Mutex::new(child),
+            child: Mutex::new(Some(child)),
             rx: Mutex::new(rx),
             reader: Mutex::new(Some(reader)),
             writer: Mutex::new(Some(writer)),
@@ -412,7 +431,7 @@ impl ProcessBackend {
     fn ensure_child(&self) -> Result<Arc<ChildGen>, Refusal> {
         let mut current = lock(&self.current);
         if let Some(gen) = current.as_ref() {
-            let alive = matches!(lock(&gen.child).try_wait(), Ok(None));
+            let alive = gen.alive();
             if alive {
                 return Ok(gen.clone());
             }
@@ -444,8 +463,7 @@ impl ProcessBackend {
         // group's pipes close).
         let _ = lock(&gen.reader).take();
         let _ = lock(&gen.writer).take();
-        let mut child = lock(&gen.child);
-        kill_tree(&mut child);
+        gen.terminate();
     }
 
     /// Queue one line for the writer thread and wait until it is
@@ -468,6 +486,9 @@ impl ProcessBackend {
             ack: Some(ack_tx),
         };
         loop {
+            if stop() {
+                return Ok(false);
+            }
             match gen.writer_tx.try_send(msg) {
                 Ok(()) => break,
                 Err(mpsc::TrySendError::Full(returned)) => {
@@ -490,6 +511,9 @@ impl ProcessBackend {
                 Ok(Ok(())) => return Ok(true),
                 Ok(Err(e)) => return Err(Refusal::new("backend_write_failed", e)),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !gen.alive() {
+                        return Err(Refusal::new("backend_exited", "child exited while writing".into()));
+                    }
                     if stop() {
                         return Ok(false);
                     }
@@ -570,7 +594,11 @@ impl ProcessBackend {
                 return Err(e);
             }
         }
-        if !self.wait_ack(gen, "loaded", model_id, &op_id, stop)? {
+        let ack = Ack {
+            field: "loaded", model_id, op_id: &op_id,
+            artifact: Some(artifact_path), started: budget_start,
+        };
+        if !self.wait_ack(gen, ack, stop)? {
             return Ok(false);
         }
         *lock(&gen.loaded_model) = Some(model_id.to_string());
@@ -594,12 +622,10 @@ impl ProcessBackend {
     fn wait_ack(
         &self,
         gen: &Arc<ChildGen>,
-        field: &str,
-        model_id: &str,
-        op_id: &str,
+        ack: Ack<'_>,
         stop: &dyn Fn() -> bool,
     ) -> Result<bool, Refusal> {
-        let deadline = Instant::now() + self.load_ack_timeout;
+        let Ack { field, model_id, op_id, started, .. } = ack;
         let rx = lock(&gen.rx);
         loop {
             if stop() {
@@ -607,7 +633,7 @@ impl ProcessBackend {
                 self.recycle(gen);
                 return Ok(false);
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = self.load_ack_timeout.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 drop(rx);
                 self.recycle(gen);
@@ -637,23 +663,12 @@ impl ProcessBackend {
                     if value.get("op_id").and_then(Value::as_str) != Some(op_id) {
                         continue;
                     }
-                    let pairs = match value.as_object() {
-                        Some(p) => p,
-                        None => {
-                            drop(rx);
-                            return Err(
-                                self.violation(gen, "ack line is not a JSON object".into())
-                            );
-                        }
-                    };
-                    for (key, _) in pairs {
-                        if key != field && key != "model_id" && key != "error" && key != "op_id" {
-                            drop(rx);
-                            return Err(self.violation(
-                                gen,
-                                format!("unknown key {key:?} in ack line"),
-                            ));
-                        }
+                    if stop() || started.elapsed() >= self.load_ack_timeout {
+                        continue;
+                    }
+                    if !ack.valid_fields(&value) {
+                        drop(rx);
+                        return Err(self.violation(gen, "invalid or contradictory ack fields".into()));
                     }
                     let acked = value.get(field).and_then(Value::as_bool);
                     let ack_model = value.get("model_id").and_then(Value::as_str);
@@ -695,7 +710,12 @@ impl ProcessBackend {
                     self.recycle(gen);
                     return Err(Refusal::new("backend_read_failed", e));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) if gen.alive() => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    drop(rx);
+                    self.recycle(gen);
+                    return Err(Refusal::new("backend_exited", "child leader exited".into()));
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     drop(rx);
                     self.recycle(gen);
@@ -748,8 +768,19 @@ impl Backend for ProcessBackend {
                     // Auto-reload after a recycle: re-verify the pin
                     // first, so an artifact changed since load is never
                     // silently loaded by the respawned child.
-                    let (digest, actual_size) = crate::sha256::hash_file(&path)
+                    let meta = path.metadata()
                         .map_err(|_| Refusal::new("artifact_not_found", model_id.clone()))?;
+                    if !meta.is_file() {
+                        return Err(Refusal::new("artifact_not_file", model_id));
+                    }
+                    if meta.len() != size {
+                        return Err(Refusal::new("artifact_size_mismatch", model_id));
+                    }
+                    let Some((digest, actual_size)) = crate::sha256::hash_until(&path, cancelled)
+                        .map_err(|_| Refusal::new("artifact_unreadable", model_id.clone()))?
+                    else {
+                        return Ok("cancelled".into());
+                    };
                     if actual_size != size {
                         return Err(Refusal::new("artifact_size_mismatch", model_id));
                     }
@@ -765,42 +796,9 @@ impl Backend for ProcessBackend {
             }
         }
 
-        let line = json::serialize(&json::obj(vec![
-            ("request_id", Value::String(request.request_id.clone())),
-            ("model_id", Value::String(request.model_id.clone())),
-            (
-                "prompt_token_ids",
-                Value::Array(
-                    request
-                        .prompt_token_ids
-                        .iter()
-                        .map(|t| Value::UInt(*t as u64))
-                        .collect(),
-                ),
-            ),
-            (
-                "max_new_tokens",
-                Value::UInt(request.max_new_tokens as u64),
-            ),
-            (
-                "stop_token_ids",
-                Value::Array(
-                    request
-                        .stop_token_ids
-                        .iter()
-                        .map(|t| Value::UInt(*t as u64))
-                        .collect(),
-                ),
-            ),
-            (
-                "temperature",
-                Value::Float(request.sampling.temperature as f64),
-            ),
-            ("top_k", Value::UInt(request.sampling.top_k as u64)),
-            ("top_p", Value::Float(request.sampling.top_p as f64)),
-            ("seed", Value::UInt(request.sampling.seed)),
-            ("greedy", Value::Bool(request.sampling.greedy)),
-        ]));
+        let Some(line) = frames::generate_line(request, cancelled) else {
+            return Ok("cancelled".into());
+        };
         match self.send_line(&gen, line, cancelled) {
             Ok(true) => {}
             Ok(false) => {
@@ -841,6 +839,11 @@ impl Backend for ProcessBackend {
                             );
                         }
                     };
+                    if cancelled() {
+                        drop(rx);
+                        self.recycle(&gen);
+                        return Ok("cancelled".into());
+                    }
                     let pairs = match value.as_object() {
                         Some(p) => p,
                         None => {
@@ -852,7 +855,9 @@ impl Backend for ProcessBackend {
                     };
                     // Stale load/unload acks are not generate events:
                     // ignore them instead of failing this request.
-                    if value.get("loaded").is_some() || value.get("unloaded").is_some() {
+                    if value.get("request_id").is_none()
+                        && (value.get("loaded").is_some() || value.get("unloaded").is_some())
+                    {
                         continue;
                     }
                     // Frame isolation: events must carry request_id, and
@@ -949,7 +954,12 @@ impl Backend for ProcessBackend {
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
                             match reason {
-                                "stop" | "length" | "cancelled" => {
+                                "cancelled" => {
+                                    drop(rx);
+                                    self.recycle(&gen);
+                                    return Ok(reason.to_string());
+                                }
+                                "stop" | "length" => {
                                     return Ok(reason.to_string());
                                 }
                                 "failed" => {
@@ -995,7 +1005,12 @@ impl Backend for ProcessBackend {
                     self.recycle(&gen);
                     return Err(Refusal::new("backend_read_failed", e));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) if gen.alive() => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    drop(rx);
+                    self.recycle(&gen);
+                    return Err(Refusal::new("backend_exited", "child leader exited".into()));
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     drop(rx);
                     self.recycle(&gen);
@@ -1024,7 +1039,7 @@ impl Backend for ProcessBackend {
             // usable. A present-but-exited child reports unhealthy until
             // the next operation respawns it.
             None => true,
-            Some(gen) => matches!(lock(&gen.child).try_wait(), Ok(None)),
+            Some(gen) => gen.alive(),
         }
     }
 
@@ -1053,7 +1068,7 @@ impl Backend for ProcessBackend {
             }
             return Ok(());
         };
-        if !matches!(lock(&gen.child).try_wait(), Ok(None)) {
+        if !gen.alive() {
             self.recycle(&gen);
             let mut stored = lock(&self.stored_load);
             if stored.as_ref().map(|(m, ..)| m.as_str()) == Some(model_id) {
@@ -1085,7 +1100,11 @@ impl Backend for ProcessBackend {
                 return Err(e);
             }
         }
-        self.wait_ack(&gen, "unloaded", model_id, &op_id, &|| false)?;
+        let ack = Ack {
+            field: "unloaded", model_id, op_id: &op_id,
+            artifact: None, started: budget_start,
+        };
+        self.wait_ack(&gen, ack, &|| false)?;
         *lock(&gen.loaded_model) = None;
         let mut stored = lock(&self.stored_load);
         if stored.as_ref().map(|(m, ..)| m.as_str()) == Some(model_id) {

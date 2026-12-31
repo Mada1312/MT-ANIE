@@ -1116,3 +1116,8 @@ fn cancel_recycles_child_fresh_pid() {
 
 #[path = "regression/generation.rs"]
 mod generation;
+
+#[path = "regression/process.rs"]
+mod process;
+#[path = "regression/bounds.rs"]
+mod bounds;

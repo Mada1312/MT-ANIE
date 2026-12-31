@@ -184,6 +184,7 @@ impl<'a> Parser<'a> {
     fn parse_object(&mut self, depth: usize) -> Result<Value, String> {
         self.expect(b'{')?;
         let mut pairs: Vec<(String, Value)> = Vec::new();
+        let mut keys = std::collections::HashSet::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
@@ -195,7 +196,7 @@ impl<'a> Parser<'a> {
                 return Err(format!("expected object key at byte {}", self.pos));
             }
             let key = self.parse_string()?;
-            if pairs.iter().any(|(k, _)| *k == key) {
+            if !keys.insert(key.clone()) {
                 return Err(format!("duplicate object key {key:?}"));
             }
             self.skip_ws();
