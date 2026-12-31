@@ -1,0 +1,125 @@
+# MT-ANIE V1 — deterministic memory core + model adapter (Rust)
+
+MT-ANIE is a small, deterministic memory layer for AI agents, plus a sidecar
+adapter that puts a model process behind a strict contract. It is written
+in Rust with **zero external crates**: the core talks to the system SQLite
+library directly over FFI, and the adapter's JSON is hand-rolled and
+strictly validated.
+
+> **Status: under testing and development.**
+
+Arabic version: [README_AR.md](README_AR.md).
+
+If you are building an AI system, start with
+[FOR_AI_SYSTEMS.md](FOR_AI_SYSTEMS.md): it explains what MT-ANIE does, how an
+AI system uses it, and how the memory core and the model adapter fit
+together.
+
+## What MT-ANIE gives an AI system
+
+- **Memory it can trust.** Every answer from memory is a pure function of
+  stored evidence, access grants, and an explicit query policy — the same
+  question over the same evidence always returns the same result.
+- **The current fact, not a stale one.** Evidence is superseded by key and
+  queried as of a point in time, so an updated fact replaces the old one
+  instead of competing with it.
+- **Isolation by construction.** Tenant and chat access grants are
+  enforced on every read and write, so one conversation's memory stays
+  inside that conversation.
+- **A controlled model boundary.** Generation runs through the adapter,
+  where deadlines and cancellation are honored in every state, responses
+  are matched to their request, and the model process is bounded and
+  supervised as a group.
+
+## Components
+
+### `mt-anie-core` — memory core
+
+- Evidence store on SQLite (FTS5 + BM25), tenant/chat access grants
+  enforced on every read and write.
+- Temporal queries (`at`, `known` snapshot), supersession by key,
+  graph expansion over evidence links with hop limits, required-term
+  checks, and explicit search policies (bm25 / recent / temporal / graph).
+- `forget` with secure-delete (connection pragma + FTS config).
+- Byte-identical behavior to the reference Python core on a 71-line
+  golden parity suite, including CPython 3.12 Unicode word/space
+  classification (vocalised Arabic included), checked by differential
+  fuzzing.
+
+### `mt-anie-model-adapter` — sidecar contract (`mt-anie.v1`)
+
+- 13 JSON-lines RPCs over stdio: register/load/unload model, generate,
+  generate_stream, cancel, status, tokenize/detokenize (byte tokenizer,
+  vocab 259), health, capabilities.
+- Model identity pinning: artifact SHA-256 verified at registration and
+  re-verified at load; the artifact path is passed to the child and must
+  be echoed in its ack.
+- Deadline and cancellation honored while queued, while writing to the
+  child, while waiting for a reload ack, and during generation. Cancel
+  sent immediately after generate is always accepted.
+- Frame isolation: responses are matched by request_id, load/unload acks
+  by a monotonic op_id — a stale ack can never satisfy a later operation.
+- Bounded everything: stdin/stdout queues, 256 KiB max child line,
+  validated sampling parameters, single-use request ids.
+- The model runs as a child process (JSON-lines) in its own process
+  group; recycle kills the whole group, grandchildren included.
+
+## Quick start
+
+Requirements: Rust stable, system `libsqlite3` development files.
+Python 3.12 is needed only for the parity/fuzz reference checks.
+
+```sh
+cargo test --release
+./ci.sh                 # tests + clippy -D warnings + parity + fuzz
+FUZZ_TRIALS=1000 ./ci.sh
+```
+
+Run the adapter server with the built-in mock backend:
+
+```sh
+cargo run --release -p mt-anie-model-adapter --bin mt-anie-adapter -- \
+  --backend mock --mock-tokens 72,105 --mock-delay-ms 10
+```
+
+Then speak JSON-lines on stdin, one request per line:
+
+```json
+{"id":"1","method":"health","params":{}}
+{"id":"2","method":"capabilities","params":{}}
+```
+
+Responses echo the request `id` and may arrive out of order, because
+every request runs on its own thread while the server keeps reading.
+
+Use it as a library:
+
+```rust
+use mt_anie_core::{Access, Evidence, Memory, Query, SearchPolicy};
+
+let mut memory = Memory::open(std::path::Path::new("memory.db"))?;
+let writer = Access::new("tenant", vec!["chat-a".into()], vec!["chat-a".into()])?;
+let evidence = Evidence::new("e1", "chat-a", "retention is 30 days", "retention", 1, vec![])?;
+memory.put(&writer, &evidence)?;
+let reader = Access::new("tenant", vec!["chat-a".into()], vec![])?;
+let query = Query::new("retention", i64::MAX / 2, i64::MAX, vec![], SearchPolicy::default())?;
+let result = memory.search(&reader, &query)?;
+println!("{:?}", result.ids());
+```
+
+## Repository layout
+
+```
+mt-anie-core/        memory core (SQLite FFI, no external crates)
+adapter/          mt-anie.v1 sidecar adapter + mt-anie-adapter server binary
+parity/           golden parity scenarios + differential fuzz vs the Python core
+reference-python/ reference Python core used by the parity checks
+FOR_AI_SYSTEMS.md how an AI system uses MT-ANIE
+README_AR.md     Arabic version of this README
+ci.sh             full verification gate
+```
+
+## License
+
+Dual-licensed under MIT OR Apache-2.0, at your option.
+See `LICENSE-MIT` and `LICENSE-APACHE`.

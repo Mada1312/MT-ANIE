@@ -1,0 +1,6 @@
+[workspace]
+members = ["mt-anie-core", "adapter"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3

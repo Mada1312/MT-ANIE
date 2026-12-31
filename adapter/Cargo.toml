@@ -1,0 +1,8 @@
+[package]
+name = "mt-anie-model-adapter"
+version = "1.0.0"
+edition = "2021"
+description = "mt-anie.v1 sidecar model adapter in Rust: deadlines, cancellation, frame isolation"
+license = "MIT OR Apache-2.0"
+
+[dependencies]

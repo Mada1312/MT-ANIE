@@ -1,0 +1,71 @@
+seq1=1
+temporal-at10: ids=v1 state=evidence_available units=4
+temporal-at30: ids=v2 state=evidence_available units=4
+known-snapshot: ids=v1 state=evidence_available units=4
+graph-2hop: ids=a1,b1,b2 state=evidence_available units=9
+graph-restricted: ids= state=insufficient units=0
+graph-hops0: ids= state=insufficient units=0
+bm25-mode: ids=v2,v1 state=evidence_available units=8
+recent-mode: ids=b2,b1,a1 state=evidence_available units=9
+temporal-mode: ids=v2 state=evidence_available units=4
+required-ok: ids=v2 state=evidence_available units=4
+required-missing: ids= state=insufficient units=0
+required-over-budget: ids= state=insufficient units=0
+budget-tight: ids= state=insufficient units=0
+empty-query: ids= state=insufficient units=0
+punct-query: ids=v2 state=evidence_available units=4
+arabic: ids=b1,b2 state=evidence_available units=6
+disagreement: ids= state=insufficient units=0
+tenant-beta-sensitive: ids= state=insufficient units=0
+tenant-beta-public: ids=same state=evidence_available units=3
+write-denied: PermissionError: conversation not writable
+forget-denied: PermissionError: conversation not writable
+idempotent=9
+id-conflict: ValueError: evidence id reused with different data
+batch-rollback: ValueError: evidence id reused with different data
+rollback-search: ids= state=insufficient units=0
+batch-empty: ValueError: invalid bounded batch
+batch-too-big: ValueError: invalid bounded batch
+ident-empty: ValueError: expected nonempty identifier of at most 128 characters
+ident-long: ValueError: expected nonempty identifier of at most 128 characters
+ident-nul: ValueError: expected nonempty identifier of at most 128 characters
+body-empty: ValueError: invalid evidence size
+body-long: ValueError: invalid evidence size
+body-max-ok=16384
+links-many: ValueError: invalid dependency list
+policy-mode: ValueError: invalid policy
+policy-budget0: ValueError: invalid resource policy
+policy-seeds65: ValueError: invalid resource policy
+policy-hops9: ValueError: invalid resource policy
+query-long: ValueError: invalid query
+required-many: ValueError: invalid required-key list
+access-many: ValueError: invalid grant list
+cost[hello world]=3
+cost[hello, world!]=5
+cost[a_b c__d _e f_]=6
+cost[مدة الاحتفاظ 42]=4
+cost[xxxxx]=2
+cost[one-two three.four]=7
+after-forget-b: ids= state=insufficient units=0
+grouped-rollback: ValueError: evidence id reused with different data
+grouped-empty: ids= state=insufficient units=0
+grouped-seqs=(1, 2, 1)
+grouped-search: ids=2,1 state=evidence_available units=4
+limited: QueryStopped
+limited-reuse: ids=11,10,9,8,7,6,5,4,3,2,1,0 state=evidence_available units=48
+tie-break: ids=t2 state=evidence_available units=3
+disagreement-links: ids= state=insufficient units=0
+hop0-exact: ids= state=insufficient units=0
+hop1-exact: ids=h0,h1 state=evidence_available units=6
+known-lexical-before: ids= state=insufficient units=0
+known-lexical-after: ids=kv2 state=evidence_available units=3
+known-recent: ids=kv1 state=evidence_available units=3
+cost-vocalised=18
+vocalised-query: ids=va state=evidence_available units=2
+vocalised-doc: ids= state=insufficient units=0
+forget-before: ids=f1 state=evidence_available units=3
+forget-fts-old: ids= state=insufficient units=0
+forget-fts-new: ids=f2 state=evidence_available units=3
+graph-cap-128: count=128 state=evidence_available units=256
+graph-cap-129: count=0 state=insufficient units=0
+secure-delete-bytes: secret_present=False

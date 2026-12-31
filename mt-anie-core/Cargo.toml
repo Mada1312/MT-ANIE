@@ -1,0 +1,8 @@
+[package]
+name = "mt-anie-core"
+version = "1.0.0"
+edition = "2021"
+description = "MT-ANIE memory core rewritten in Rust; behavior-compatible with the qualified Python core"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
