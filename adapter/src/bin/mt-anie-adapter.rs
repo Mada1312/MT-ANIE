@@ -898,8 +898,14 @@ fn opt_f32(params: &Value, key: &str, max: f32) -> Result<f32, RpcError> {
     };
     let number = value.as_f64()
         .ok_or_else(|| invalid_params(format!("\"{key}\" must be a number")))?;
-    if !(0.0..=f64::from(max)).contains(&number) {
-        return Err(RpcError::new("invalid_sampling", format!("{key} outside [0, {max}]")));
+    // Preserve out-of-range values across narrowing. The adapter must
+    // issue the refusal after reserving the id, including for streams.
+    let rounded = number as f32;
+    if number < 0.0 && rounded == 0.0 {
+        return Ok(rounded.next_down());
     }
-    Ok(number as f32)
+    if number > f64::from(max) && rounded == max {
+        return Ok(rounded.next_up());
+    }
+    Ok(rounded)
 }

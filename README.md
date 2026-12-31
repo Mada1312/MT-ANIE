@@ -51,16 +51,18 @@ together.
 - 13 JSON-lines RPCs over stdio: register/load/unload model, generate,
   generate_stream, cancel, status, tokenize/detokenize (byte tokenizer,
   vocab 259), health, capabilities.
-- Model identity pinning: artifact SHA-256 verified at registration and
-  re-verified at load; the artifact path is passed to the child and must
-  be echoed in its ack.
+- The adapter checks the artifact SHA-256 at registration and on each
+  load. It sends the path to the child and checks any path echoed in
+  the acknowledgement.
 - Deadline and cancellation honored while queued, while writing to the
-  child, while waiting for a reload ack, and during generation. Cancel
-  sent immediately after generate is always accepted.
+  child, while waiting for a reload ack, and during generation. The
+  server reserves each ID before starting the worker and processes a
+  buffered follow-up cancel first.
 - Frame isolation: responses are matched by request_id, load/unload acks
   by a monotonic op_id — a stale ack can never satisfy a later operation.
-- Bounded everything: stdin/stdout queues, 256 KiB max child line,
-  validated sampling parameters, single-use request ids.
+- The server admits up to 64 workers and 32 MiB of in-flight input.
+  Child queues are bounded, with up to 256 KiB per output line.
+  The adapter validates sampling parameters and uses each request ID once.
 - The model runs as a child process (JSON-lines) in its own process
   group; recycle kills the whole group, grandchildren included.
 
@@ -89,8 +91,8 @@ Then speak JSON-lines on stdin, one request per line:
 {"id":"2","method":"capabilities","params":{}}
 ```
 
-Responses echo the request `id` and may arrive out of order, because
-every request runs on its own thread while the server keeps reading.
+Responses echo the request `id` and may arrive out of order. The reader
+handles cancellation, status and health while workers process other calls.
 
 Use it as a library:
 

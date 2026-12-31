@@ -1,4 +1,4 @@
-//! Mirrors MT-MT-ANIE/mt_anie/memory.py, grouped.py and query_limits.py.
+//! Mirrors reference-python/mt_anie/memory.py, grouped.py and query_limits.py.
 //! Python subclassing becomes composition: GroupedMemory wraps the
 //! same core with the same observable behavior.
 
@@ -12,7 +12,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// MT-ANIE Memory v0.1: one trusted Store object/SQLite connection per thread.
+/// MT-ANIE V1 memory. one trusted Store object/SQLite connection per thread.
 pub struct Memory {
     store: Storage,
 }

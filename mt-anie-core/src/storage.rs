@@ -1,4 +1,4 @@
-//! Mirrors MT-MT-ANIE/mt_anie/storage.py: same schema, pragmas, queries and FTS5
+//! Mirrors reference-python/mt_anie/storage.py: same schema, pragmas, queries and FTS5
 //! per-chat tables, over the same system SQLite.
 
 use crate::links_json::{self, Link};
@@ -305,10 +305,10 @@ impl Storage {
         }
         let (chat_id, name) = pair;
         let table = format!("f{chat_id}");
-        // rank,seq,uid,body,key,effective,links
+        // Also check the indexed text against the canonical event in this snapshot.
         let rows = self.db.query(
             &format!(
-                "SELECT rank,seq,uid,event.body,key,effective,links \
+                "SELECT rank,seq,uid,event.body,key,effective,links,event.body IS {table}.body \
                  FROM {table} CROSS JOIN event ON event.seq={table}.rowid \
                  WHERE {table} MATCH ? AND event.chat=? AND effective<=? AND seq<=? \
                  ORDER BY rank, seq LIMIT ?"
@@ -326,7 +326,11 @@ impl Storage {
                 let rank = r.values[0]
                     .as_f64()
                     .ok_or_else(|| Error::Sqlite("invalid rank".into()))?;
-                Ok((rank, Self::record(name, r, 1)?))
+                let record = Self::record(name, r, 1)?;
+                if r.values.get(7).and_then(Value::as_int) != Some(1) {
+                    return Err(Error::Sqlite("full-text index disagrees with event body".into()));
+                }
+                Ok((rank, record))
             })
             .collect()
     }

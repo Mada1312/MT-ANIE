@@ -1,4 +1,4 @@
-//! Mirrors MT-MT-ANIE/mt_anie/reconstruct.py, including insertion-order semantics
+//! Mirrors reference-python/mt_anie/reconstruct.py, including insertion-order semantics
 //! of Python dicts (selected records keep admission order).
 
 use crate::storage::{fts_query, Storage};

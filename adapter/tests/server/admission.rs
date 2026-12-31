@@ -169,3 +169,22 @@ fn in_flight_input_bytes_are_bounded_below_worker_limit() {
     );
     assert_eq!(s.recv().get("id").and_then(Value::as_str), Some("health"));
 }
+
+#[test]
+fn out_of_range_sampling_still_consumes_request_id() {
+    let mut s = ready("0");
+    s.send_raw(r#"{"id":"bad","method":"generate","params":{"request_id":"used","max_new_tokens":1,"sampling":{"top_p":1.00000001}}}"#);
+    let r = s.recv();
+    assert_eq!(
+        r.get("error").unwrap().get("name").and_then(Value::as_str),
+        Some("invalid_sampling")
+    );
+    let (retry, _) = s.call("retry", "generate", generate_params("used", 1));
+    assert_eq!(
+        retry
+            .get("error")
+            .and_then(|e| e.get("name"))
+            .and_then(Value::as_str),
+        Some("duplicate_request_id")
+    );
+}

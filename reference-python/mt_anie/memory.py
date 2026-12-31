@@ -1,4 +1,4 @@
-"""MT-ANIE Memory v0.1: one trusted Store object/SQLite connection per thread."""
+"""MT-ANIE V1 memory. one trusted Store object/SQLite connection per thread."""
 from .reconstruct import Reconstruction
 from .storage import Storage
 from .types import Access, Evidence, Query, Record, Result, SearchPolicy

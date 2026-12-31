@@ -1,4 +1,4 @@
-//! Behavioral contract types, mirroring MT-MT-ANIE/mt_anie/types.py exactly:
+//! Behavioral contract types, mirroring reference-python/mt_anie/types.py exactly:
 //! same bounds, same error messages.
 //!
 //! Fields are private and construction goes through the validating

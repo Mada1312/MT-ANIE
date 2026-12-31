@@ -45,3 +45,21 @@ fn corruption_errors_propagate_from_all_read_paths() {
     assert!(s.lexical((id, "a"), &q, "orchard").is_err());
     assert!(s.tx(true, |s| s.put("alpha", &ev)).is_err());
 }
+
+#[test]
+fn stale_full_text_matches_never_supply_unrelated_evidence() {
+    let mut s = Storage::open(&tempdb("stale-full-text")).unwrap();
+    s.tx(true, |s| s.put("alpha", &ev("r1", "orchard")))
+        .unwrap();
+    let id = s.chat("alpha", "a", false).unwrap().unwrap();
+    let q = Query::new("orchard", 10, 10, vec![], SearchPolicy::default()).unwrap();
+    assert_eq!(s.lexical((id, "a"), &q, "orchard").unwrap().len(), 1);
+    s.db.exec_script("UPDATE event SET body='completely unrelated'")
+        .unwrap();
+    assert!(matches!(
+        s.lexical((id, "a"), &q, "orchard"),
+        Err(Error::Sqlite(_))
+    ));
+    s.db.exec_script("UPDATE event SET body='orchard'").unwrap();
+    assert_eq!(s.lexical((id, "a"), &q, "orchard").unwrap().len(), 1);
+}
