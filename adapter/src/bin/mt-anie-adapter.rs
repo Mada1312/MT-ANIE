@@ -44,13 +44,10 @@
 //!    "security_scope": "..."}
 //! with proto defaults for omitted fields.
 //!
-//! Concurrency: every request runs on a spawned thread while the main
-//! thread keeps reading lines, so cancel_request, get_request_status
-//! and health are handled during a generation or a slow load, and no
-//! single request can freeze line reading. Responses may therefore
-//! arrive out of order; the echoed `id` correlates them. Clients
-//! should wait for a method's result before sending a dependent call
-//! (e.g. load after register, generate after load).
+//! Concurrency: bounded workers run data requests. The reader handles
+//! cancel, status and health directly, even when workers are busy.
+//! Responses may arrive out of order. Wait for a method's result before
+//! sending a dependent call (e.g. load after register).
 //!
 //! For generate/generate_stream the main thread first parses the
 //! request and synchronously reserves its request_id in the adapter
@@ -70,6 +67,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WORKERS: usize = 64;
+const MAX_IN_FLIGHT_BYTES: usize = 4 * MAX_REQUEST_LINE_BYTES;
 
 const USAGE: &str = "\
 mt-anie-adapter — mt-anie.v1 JSON-lines server over stdin/stdout
@@ -303,8 +302,12 @@ fn parse_mock_tokens(value: &str) -> Result<Vec<u32>, CliOutcome> {
 fn serve(adapter: Arc<Adapter<AnyBackend>>, writer: Writer) {
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
-    let mut request_threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let mut request_threads: Vec<(usize, std::thread::JoinHandle<()>)> = Vec::new();
+    let mut deferred = None;
     loop {
+        // Dropping the previous sender releases its worker after this
+        // buffered frame, including on validation errors and continue.
+        let _release_after_frame = deferred.take();
         let line = match read_request_line(&mut reader) {
             RequestLine::Line(line) => line,
             RequestLine::Eof => break,
@@ -319,6 +322,11 @@ fn serve(adapter: Arc<Adapter<AnyBackend>>, writer: Writer) {
                         ),
                     ),
                 );
+                continue;
+            }
+            RequestLine::InvalidUtf8 => {
+                let err = RpcError::new("invalid_json", "request line is not valid UTF-8".into());
+                write_line(&writer, &error_response(&Value::Null, &err));
                 continue;
             }
             RequestLine::Io(detail) => {
@@ -353,7 +361,7 @@ fn serve(adapter: Arc<Adapter<AnyBackend>>, writer: Writer) {
                 continue;
             }
         };
-        let params = match request.get("params") {
+        let mut params = match request.get("params") {
             None => Value::Object(Vec::new()),
             Some(p @ Value::Object(_)) => p.clone(),
             Some(_) => {
@@ -364,7 +372,18 @@ fn serve(adapter: Arc<Adapter<AnyBackend>>, writer: Writer) {
                 continue;
             }
         };
-        request_threads.retain(|handle| !handle.is_finished());
+        if matches!(method.as_str(), "cancel" | "cancel_request" | "status" | "get_request_status" | "health") {
+            dispatch(&adapter, &writer, &id, &method, &params, None);
+            continue;
+        }
+        request_threads.retain(|(_, handle)| !handle.is_finished());
+        let bytes = line.len();
+        let in_flight: usize = request_threads.iter().map(|(n, _)| n).sum();
+        if request_threads.len() >= MAX_WORKERS || in_flight + bytes > MAX_IN_FLIGHT_BYTES {
+            let error = RpcError::new("server_busy", "request queue is full".into());
+            write_line(&writer, &error_response(&id, &error));
+            continue;
+        }
         // For generate methods, parse + reserve the request_id HERE, on
         // the reading thread, before spawning: an immediate cancel on
         // the next line then always finds the request registered.
@@ -384,16 +403,30 @@ fn serve(adapter: Arc<Adapter<AnyBackend>>, writer: Writer) {
                 }
             }
         }
-        // Every request on its own thread: the main thread keeps
-        // reading, so cancel/status/health are never stuck behind a
-        // generation, a slow load, or a child that stopped reading.
+        // Queued generations need only the typed request, not its JSON tree.
+        if prepared_generate.is_some() {
+            params = Value::Null;
+        }
         let adapter = adapter.clone();
         let writer = writer.clone();
-        request_threads.push(std::thread::spawn(move || {
+        // Give a cancel already in the same read a chance to run first.
+        // Never wait for more input: the next complete line must be here.
+        let wait = if prepared_generate.is_some() && reader.buffer().contains(&b'\n') {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            deferred = Some(tx);
+            Some(rx)
+        } else {
+            None
+        };
+        let worker = std::thread::spawn(move || {
+            if let Some(rx) = wait {
+                let _ = rx.recv();
+            }
             dispatch(&adapter, &writer, &id, &method, &params, prepared_generate);
-        }));
+        });
+        request_threads.push((bytes, worker));
     }
-    for handle in request_threads {
+    for (_, handle) in request_threads {
         let _ = handle.join();
     }
 }
@@ -402,6 +435,7 @@ enum RequestLine {
     Line(String),
     Eof,
     Oversized,
+    InvalidUtf8,
     Io(String),
 }
 
@@ -463,7 +497,7 @@ fn finish_line(mut out: Vec<u8>) -> RequestLine {
     }
     match String::from_utf8(out) {
         Ok(text) => RequestLine::Line(text),
-        Err(_) => RequestLine::Io("request line is not valid UTF-8".into()),
+        Err(_) => RequestLine::InvalidUtf8,
     }
 }
 
@@ -823,14 +857,14 @@ fn parse_generate_request(params: &Value) -> Result<GenerateRequest, RpcError> {
     let sampling = match params.get("sampling") {
         None => SamplingParams::default(),
         Some(s @ Value::Object(_)) => SamplingParams {
-            temperature: opt_f32(s, "temperature", 0.0)?,
+            temperature: opt_f32(s, "temperature", mt_anie_model_adapter::contract::MAX_TEMPERATURE)?,
             top_k: match s.get("top_k") {
                 None => 0,
                 Some(v) => v
                     .as_u32()
                     .ok_or_else(|| invalid_params("\"top_k\" must be an unsigned integer".into()))?,
             },
-            top_p: opt_f32(s, "top_p", 0.0)?,
+            top_p: opt_f32(s, "top_p", 1.0)?,
             seed: opt_u64(s, "seed", 0)?,
             greedy: match s.get("greedy") {
                 None => true,
@@ -858,12 +892,14 @@ fn parse_generate_request(params: &Value) -> Result<GenerateRequest, RpcError> {
     })
 }
 
-fn opt_f32(params: &Value, key: &str, default: f32) -> Result<f32, RpcError> {
-    match params.get(key) {
-        None => Ok(default),
-        Some(value) => value
-            .as_f64()
-            .map(|f| f as f32)
-            .ok_or_else(|| invalid_params(format!("\"{key}\" must be a number"))),
+fn opt_f32(params: &Value, key: &str, max: f32) -> Result<f32, RpcError> {
+    let Some(value) = params.get(key) else {
+        return Ok(0.0);
+    };
+    let number = value.as_f64()
+        .ok_or_else(|| invalid_params(format!("\"{key}\" must be a number")))?;
+    if !(0.0..=f64::from(max)).contains(&number) {
+        return Err(RpcError::new("invalid_sampling", format!("{key} outside [0, {max}]")));
     }
+    Ok(number as f32)
 }

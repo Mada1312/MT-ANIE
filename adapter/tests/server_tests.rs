@@ -502,3 +502,6 @@ for line in sys.stdin:
         Some(true)
     );
 }
+
+#[path = "server/admission.rs"]
+mod admission;
