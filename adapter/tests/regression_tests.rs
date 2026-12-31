@@ -277,7 +277,7 @@ fn cancel_from_other_thread_mock() {
     let handle = adapter.cancel_handle();
     let worker_adapter = adapter.clone();
     let worker = std::thread::spawn(move || worker_adapter.generate(&request("slow-1", 100)));
-    std::thread::sleep(Duration::from_millis(80));
+    generation::wait_state(&adapter, "slow-1", RequestState::Decode);
     assert_eq!(adapter.request_status("slow-1"), RequestState::Decode);
     assert!(handle.cancel("slow-1"));
     let response = worker.join().unwrap().unwrap();
@@ -1113,3 +1113,6 @@ fn cancel_recycles_child_fresh_pid() {
     assert_eq!(pids.len(), 2, "expected two child generations, pids={pids:?}");
     assert_ne!(pids[0], pids[1], "cancel did not recycle the child");
 }
+
+#[path = "regression/generation.rs"]
+mod generation;

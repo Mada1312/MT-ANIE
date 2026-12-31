@@ -16,6 +16,8 @@
 //! `cancel_request` on an unknown or terminal id returns false and
 //! creates no state (there is no pre-cancellation of future ids).
 
+mod generation;
+
 use crate::backend::{lock, Backend};
 use crate::sha256;
 use std::collections::{HashMap, HashSet};
@@ -263,14 +265,9 @@ struct State {
 struct Inner<B: Backend> {
     backend: B,
     state: Mutex<State>,
-    /// Serializes load/unload transitions against each other. Generate
-    /// and cancel never take it.
+    /// Serializes model transitions and decode. Queued generations poll
+    /// this lock so cancellation and deadlines remain responsive.
     load_lock: Mutex<()>,
-    /// Serializes generations against each other (one resident model).
-    /// A queued generate polls its deadline/cancel flag while waiting
-    /// and returns cancelled promptly without ever reaching the
-    /// backend; it does not wait for the running generation to finish.
-    generate_gate: Mutex<()>,
 }
 
 pub struct Adapter<B: Backend> {
@@ -278,19 +275,17 @@ pub struct Adapter<B: Backend> {
 }
 
 fn cancel_in<B: Backend>(inner: &Inner<B>, request_id: &str) -> bool {
-    let flag = {
+    let decoding = {
         let state = lock(&inner.state);
-        match state.states.get(request_id) {
-            Some(s) if !s.is_terminal() => match state.cancel_flags.get(request_id) {
-                Some(flag) => flag.clone(),
-                None => return false,
-            },
-            // Unknown or terminal: not cancellable, no state created.
-            _ => return false,
-        }
+        let Some(flag) = state.cancel_flags.get(request_id) else {
+            return false;
+        };
+        flag.store(true, Ordering::SeqCst);
+        state.states.get(request_id) == Some(&RequestState::Decode)
     };
-    flag.store(true, Ordering::SeqCst);
-    inner.backend.cancel(request_id);
+    if decoding {
+        inner.backend.cancel(request_id);
+    }
     true
 }
 
@@ -386,7 +381,6 @@ impl<B: Backend + 'static> Adapter<B> {
                 backend,
                 state: Mutex::new(State::default()),
                 load_lock: Mutex::new(()),
-                generate_gate: Mutex::new(()),
             }),
         }
     }
@@ -546,6 +540,12 @@ impl<B: Backend + 'static> Adapter<B> {
             return Err(e);
         }
         let mut state = lock(&self.inner.state);
+        // The backend already switched, even if the registration
+        // was superseded during the load.
+        state.resident = None;
+        for model in state.models.values_mut() {
+            model.resident = false;
+        }
         match state.models.get(model_id) {
             Some(model) if model.generation == generation => {}
             _ => {
@@ -554,9 +554,6 @@ impl<B: Backend + 'static> Adapter<B> {
                     model_id.to_string(),
                 ));
             }
-        }
-        for model in state.models.values_mut() {
-            model.resident = false;
         }
         if let Some(model) = state.models.get_mut(model_id) {
             model.resident = true;
@@ -685,266 +682,34 @@ impl<B: Backend + 'static> Adapter<B> {
         request: &GenerateRequest,
         on_event: &mut dyn FnMut(GenerateEvent),
     ) -> Result<GenerateResponse, Refusal> {
-        validate_request_id(&request.request_id)?;
-
-        // Consume the id atomically: duplicates (in-flight or terminal)
-        // are refused and never rerun. A prior `reserve_request` for
-        // this id is adopted (its cancel flag may already be set by an
-        // immediate cancel, which is then honored below).
-        let cancel_flag = {
-            let mut state = lock(&self.inner.state);
-            if state.reserved.remove(&request.request_id) {
-                match state.cancel_flags.get(&request.request_id) {
-                    Some(flag) => flag.clone(),
-                    None => {
-                        let flag = Arc::new(AtomicBool::new(false));
-                        state
-                            .cancel_flags
-                            .insert(request.request_id.clone(), flag.clone());
-                        flag
-                    }
-                }
-            } else if state.states.contains_key(&request.request_id) {
-                return Err(Refusal::new(
-                    "duplicate_request_id",
-                    request.request_id.clone(),
-                ));
-            } else {
-                state
-                    .states
-                    .insert(request.request_id.clone(), RequestState::Submitted);
-                let flag = Arc::new(AtomicBool::new(false));
-                state
-                    .cancel_flags
-                    .insert(request.request_id.clone(), flag.clone());
-                flag
-            }
+        let id = &request.request_id;
+        let flag = self.begin(id)?;
+        let stopped = || {
+            flag.load(Ordering::SeqCst)
+                || (request.deadline_unix_ms > 0 && now_unix_ms() >= request.deadline_unix_ms)
         };
-
-        let resolved = match self.validate_request(request) {
-            Ok(resolved) => resolved,
-            Err(e) => {
-                self.set_state(&request.request_id, RequestState::Failed);
-                return Err(e);
-            }
-        };
-
-        let deadline_passed =
-            request.deadline_unix_ms > 0 && now_unix_ms() >= request.deadline_unix_ms;
-        if deadline_passed || cancel_flag.load(Ordering::SeqCst) {
-            self.set_state(&request.request_id, RequestState::Cancelled);
-            on_event(GenerateEvent {
-                request_id: request.request_id.clone(),
-                token_id: 0,
-                finished: true,
-                finish_reason: "cancelled".into(),
-            });
-            return Ok(GenerateResponse {
-                request_id: request.request_id.clone(),
-                token_ids: Vec::new(),
-                finish_reason: "cancelled".into(),
-            });
-        }
-
-        // Queue behind any running generation, honoring deadline and
-        // cancellation while queued: a queued request that expires or
-        // is cancelled returns cancelled promptly and never reaches
-        // the backend.
-        self.set_state(&request.request_id, RequestState::Queued);
-        let _gate = loop {
-            match self.inner.generate_gate.try_lock() {
-                Ok(guard) => break guard,
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    let expired = request.deadline_unix_ms > 0
-                        && now_unix_ms() >= request.deadline_unix_ms;
-                    if expired || cancel_flag.load(Ordering::SeqCst) {
-                        self.set_state(&request.request_id, RequestState::Cancelled);
-                        on_event(GenerateEvent {
-                            request_id: request.request_id.clone(),
-                            token_id: 0,
-                            finished: true,
-                            finish_reason: "cancelled".into(),
-                        });
-                        return Ok(GenerateResponse {
-                            request_id: request.request_id.clone(),
-                            token_ids: Vec::new(),
-                            finish_reason: "cancelled".into(),
-                        });
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-            }
-        };
-        // The model may have been unloaded/replaced while queued.
-        {
-            let state = lock(&self.inner.state);
-            let still_resident = state
-                .models
-                .get(&resolved)
-                .map(|m| m.resident)
-                .unwrap_or(false);
-            if !still_resident {
-                drop(state);
-                self.set_state(&request.request_id, RequestState::Failed);
-                on_event(GenerateEvent {
-                    request_id: request.request_id.clone(),
-                    token_id: 0,
-                    finished: true,
-                    finish_reason: "failed".into(),
-                });
-                return Err(Refusal::new("model_not_resident", resolved));
-            }
-        }
-        if cancel_flag.load(Ordering::SeqCst)
-            || (request.deadline_unix_ms > 0 && now_unix_ms() >= request.deadline_unix_ms)
-        {
-            self.set_state(&request.request_id, RequestState::Cancelled);
-            on_event(GenerateEvent {
-                request_id: request.request_id.clone(),
-                token_id: 0,
-                finished: true,
-                finish_reason: "cancelled".into(),
-            });
-            return Ok(GenerateResponse {
-                request_id: request.request_id.clone(),
-                token_ids: Vec::new(),
-                finish_reason: "cancelled".into(),
-            });
-        }
-
-        self.set_state(&request.request_id, RequestState::Decode);
-        let mut backend_request = request.clone();
-        backend_request.model_id = resolved;
-
-        let violation: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let violation_flag = Arc::new(AtomicBool::new(false));
-        let deadline = request.deadline_unix_ms;
-        let flag_for_cancelled = cancel_flag.clone();
-        let violation_for_cancelled = violation_flag.clone();
-        let cancelled = move || {
-            flag_for_cancelled.load(Ordering::SeqCst)
-                || violation_for_cancelled.load(Ordering::SeqCst)
-                || (deadline > 0 && now_unix_ms() >= deadline)
-        };
-
-        let mut token_ids: Vec<u32> = Vec::new();
-        let max_new = request.max_new_tokens;
-        let expected_id = request.request_id.clone();
-        let violation_for_collect = violation.clone();
-        let violation_flag_for_collect = violation_flag.clone();
-        let mut collect = |event: GenerateEvent| {
-            let problem = if event.request_id != expected_id {
-                Some(format!(
-                    "backend event for wrong request_id {:?}",
-                    event.request_id
-                ))
-            } else if event.finished {
-                Some("backend sent finished event via token callback".into())
-            } else if event.token_id >= BYTE_VOCAB {
-                Some(format!("backend token_id {} >= {BYTE_VOCAB}", event.token_id))
-            } else if token_ids.len() as u64 >= max_new as u64 {
-                Some(format!(
-                    "backend emitted more than max_new_tokens={max_new}"
-                ))
-            } else {
-                None
-            };
-            match problem {
-                Some(detail) => {
-                    let mut slot = lock(&violation_for_collect);
-                    if slot.is_none() {
-                        *slot = Some(detail);
-                    }
-                    violation_flag_for_collect.store(true, Ordering::SeqCst);
-                }
-                None => {
-                    token_ids.push(event.token_id);
-                    on_event(event);
-                }
-            }
-        };
-
-        let finish = self
-            .inner
-            .backend
-            .generate(&backend_request, &cancelled, &mut collect);
-        drop(collect);
-
-        let violation_detail = lock(&violation).clone();
-        if let Some(detail) = violation_detail {
-            self.set_state(&request.request_id, RequestState::Failed);
-            on_event(GenerateEvent {
-                request_id: request.request_id.clone(),
-                token_id: 0,
-                finished: true,
-                finish_reason: "failed".into(),
-            });
-            return Err(Refusal::new("backend_protocol_violation", detail));
-        }
-
-        match finish {
-            Ok(reason) if reason == "stop" || reason == "length" || reason == "cancelled" => {
-                let state = if reason == "cancelled" {
-                    RequestState::Cancelled
-                } else {
-                    RequestState::Completed
-                };
-                self.set_state(&request.request_id, state);
-                on_event(GenerateEvent {
-                    request_id: request.request_id.clone(),
-                    token_id: 0,
-                    finished: true,
-                    finish_reason: reason.clone(),
-                });
-                Ok(GenerateResponse {
-                    request_id: request.request_id.clone(),
-                    token_ids,
-                    finish_reason: reason,
-                })
-            }
-            Ok(reason) if reason == "failed" => {
-                self.set_state(&request.request_id, RequestState::Failed);
-                on_event(GenerateEvent {
-                    request_id: request.request_id.clone(),
-                    token_id: 0,
-                    finished: true,
-                    finish_reason: "failed".into(),
-                });
-                Err(Refusal::new(
-                    "backend_failed",
-                    "backend reported finish_reason=failed".into(),
-                ))
-            }
-            Ok(other) => {
-                self.set_state(&request.request_id, RequestState::Failed);
-                on_event(GenerateEvent {
-                    request_id: request.request_id.clone(),
-                    token_id: 0,
-                    finished: true,
-                    finish_reason: "failed".into(),
-                });
-                Err(Refusal::new(
-                    "backend_protocol_violation",
-                    format!("unknown finish_reason {other:?}"),
-                ))
-            }
-            Err(e) => {
-                self.set_state(&request.request_id, RequestState::Failed);
-                on_event(GenerateEvent {
-                    request_id: request.request_id.clone(),
-                    token_id: 0,
-                    finished: true,
-                    finish_reason: "failed".into(),
-                });
-                Err(e)
-            }
-        }
+        let mut token_ids = Vec::new();
+        let outcome = self.run_request(request, &stopped, &mut |event| {
+            token_ids.push(event.token_id);
+            on_event(event);
+        });
+        let result = self.commit_finish(id, &stopped, outcome);
+        on_event(GenerateEvent {
+            request_id: id.clone(),
+            token_id: 0,
+            finished: true,
+            finish_reason: result.as_ref().map_or_else(|_| "failed".into(), Clone::clone),
+        });
+        result.map(|finish_reason| GenerateResponse {
+            request_id: id.clone(),
+            token_ids,
+            finish_reason,
+        })
     }
 
     /// Shape + residency + context validation. Runs before the backend is
     /// touched; every refusal here still consumes the request_id.
-    fn validate_request(&self, request: &GenerateRequest) -> Result<String, Refusal> {
+    fn validate_request(&self, request: &GenerateRequest) -> Result<(String, u64), Refusal> {
         let sampling = &request.sampling;
         if !sampling.temperature.is_finite()
             || sampling.temperature < 0.0
@@ -999,9 +764,11 @@ impl<B: Backend + 'static> Adapter<B> {
                 "deadline_unix_ms must be >= 0 (0 = no deadline)".into(),
             ));
         }
-        let (model_id, max_context) = {
+        let (model_id, max_context, generation) = {
             let state = lock(&self.inner.state);
-            Self::resolve_model(&state, &request.model_id)?
+            let (id, limit) = Self::resolve_model(&state, &request.model_id)?;
+            let generation = state.models[&id].generation;
+            (id, limit, generation)
         };
         if request.prompt_token_ids.iter().any(|t| *t >= BYTE_VOCAB) {
             return Err(Refusal::new(
@@ -1014,7 +781,7 @@ impl<B: Backend + 'static> Adapter<B> {
             .len()
             .checked_add(request.max_new_tokens as usize);
         match needed {
-            Some(total) if total <= max_context as usize => Ok(model_id),
+            Some(total) if total <= max_context as usize => Ok((model_id, generation)),
             _ => Err(Refusal::new(
                 "context_overflow",
                 format!(
