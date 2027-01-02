@@ -3,7 +3,7 @@ use std::process::Command;
 
 #[test]
 fn scale_harness_reports_separate_samples_and_memory() {
-    let exe = option_env!("CARGO_BIN_EXE_anie_scale").expect("missing scale harness");
+    let exe = env!("CARGO_BIN_EXE_anie_scale");
     let out = Command::new(exe).args(["linked", "--smoke"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let report = String::from_utf8(out.stdout).unwrap();
