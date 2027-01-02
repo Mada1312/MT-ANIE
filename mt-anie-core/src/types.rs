@@ -187,6 +187,12 @@ pub enum Mode {
     Bm25,
     Temporal,
     Graph,
+    /// Attention-inspired explainable ranking (see attention.rs).
+    /// Opt-in: existing modes keep their exact previous behavior.
+    Attention,
+    /// Attention ranking plus deterministic spreading activation
+    /// over declared evidence links.
+    Spreading,
 }
 
 impl Mode {
@@ -196,6 +202,8 @@ impl Mode {
             "bm25" => Ok(Mode::Bm25),
             "temporal" => Ok(Mode::Temporal),
             "graph" => Ok(Mode::Graph),
+            "attention" => Ok(Mode::Attention),
+            "spreading" => Ok(Mode::Spreading),
             _ => Err(value("invalid policy")),
         }
     }
@@ -293,6 +301,25 @@ impl Query {
         Self::new(text, now, i64::MAX, Vec::new(), SearchPolicy::default())
     }
 
+    /// Bitemporal query: facts effective at `valid_at`, as recorded
+    /// up to `recorded_seq`. Equivalent to `Query::new` with
+    /// at=valid_at and known=recorded_seq; the names make the two
+    /// time axes explicit at call sites.
+    pub fn as_of(
+        text: &str,
+        valid_at: i64,
+        recorded_seq: i64,
+        required: Vec<String>,
+        policy: SearchPolicy,
+    ) -> Result<Self> {
+        Self::new(text, valid_at, recorded_seq, required, policy)
+    }
+    pub fn valid_at(&self) -> i64 {
+        self.at
+    }
+    pub fn recorded_seq(&self) -> i64 {
+        self.known
+    }
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -394,11 +421,12 @@ pub(crate) fn fts_words(text: &str) -> Vec<String> {
     words
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchResult {
     records: Vec<Record>,
     state: String,
     units: i64,
+    scores: Vec<crate::attention::AttentionScore>,
 }
 
 impl SearchResult {
@@ -407,6 +435,7 @@ impl SearchResult {
             records,
             state,
             units,
+            scores: Vec::new(),
         }
     }
 
@@ -418,6 +447,14 @@ impl SearchResult {
     }
     pub fn units(&self) -> i64 {
         self.units
+    }
+    /// Explainable attention scores aligned with `records()`.
+    /// Empty unless the policy mode is `Mode::Attention` or `Mode::Spreading`.
+    pub fn scores(&self) -> &[crate::attention::AttentionScore] {
+        &self.scores
+    }
+    pub(crate) fn set_scores(&mut self, scores: Vec<crate::attention::AttentionScore>) {
+        self.scores = scores;
     }
     pub fn ids(&self) -> Vec<&str> {
         self.records.iter().map(|r| r.evidence.id()).collect()

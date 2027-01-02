@@ -68,6 +68,61 @@ impl Memory {
         })
     }
 
+    /// All recorded versions of `key` in `conversation`, in
+    /// recorded order. History is never deleted by supersession;
+    /// combine with `Query::as_of` for bitemporal reads.
+    pub fn history(
+        &mut self,
+        access: &Access,
+        conversation: &str,
+        key: &str,
+    ) -> Result<Vec<crate::types::Record>> {
+        if !access.read().iter().any(|c| c == conversation) {
+            return Err(Error::Permission("conversation not readable".into()));
+        }
+        let tenant = access.tenant().to_string();
+        let name = conversation.to_string();
+        let key = key.to_string();
+        self.store.tx(false, |store| {
+            match store.chat(&tenant, &name, false)? {
+                Some(id) => store.history((id, &name), &key),
+                None => Ok(Vec::new()),
+            }
+        })
+    }
+
+    /// Rank with attention, then fuse with an external ranking
+    /// (for example RAG results) via Reciprocal Rank Fusion.
+    pub fn search_fused(
+        &mut self,
+        access: &Access,
+        query: &Query,
+        external_ids: &[&str],
+    ) -> Result<Vec<crate::fusion::FusedHit>> {
+        let result = self.search(access, query)?;
+        let own: Vec<&str> = result.ids();
+        Ok(crate::fusion::rrf_fuse(
+            &[&own, external_ids],
+            crate::fusion::RRF_DEFAULT_K,
+        ))
+    }
+
+    /// Fork this memory into a process-local overlay branch.
+    pub fn fork(mut self, access: &Access) -> Result<crate::fork::ForkMemory> {
+        let tenant = access.tenant().to_string();
+        let read = access.read().to_vec();
+        let fork_point = self.store.tx(false, |store| {
+            let mut point = 0i64;
+            for name in &read {
+                if let Some(id) = store.chat(&tenant, name, false)? {
+                    point = point.max(store.max_seq((id, name))?);
+                }
+            }
+            Ok(point)
+        })?;
+        Ok(crate::fork::ForkMemory::new(self, fork_point))
+    }
+
     pub fn forget(&mut self, access: &Access, conversation: &str) -> Result<()> {
         if !access.write().iter().any(|c| c == conversation) {
             return Err(Error::Permission("conversation not writable".into()));

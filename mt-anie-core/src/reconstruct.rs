@@ -1,11 +1,15 @@
 //! Mirrors reference-python/mt_anie/reconstruct.py, including insertion-order semantics
 //! of Python dicts (selected records keep admission order).
 
+use crate::attention::{apply_softmax, score_pool, AttentionScore};
 use crate::storage::{fts_query, Storage};
 use crate::types::{Mode, Query, Record, Result, SearchResult};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) const MAX_GRAPH_RECORDS: usize = 128;
+/// Bounded candidate pools for attention ranking, per conversation.
+const ATTENTION_LEXICAL_POOL: i64 = 128;
+const ATTENTION_RECENT_POOL: i64 = 256;
 
 /// Insertion-ordered map seq -> Record (Python dict).
 #[derive(Default)]
@@ -37,6 +41,7 @@ pub(crate) struct Reconstruction<'a> {
     chats: Vec<(i64, String)>,
     query: &'a Query,
     memo: HashMap<String, Option<Record>>,
+    attention_scores: HashMap<i64, AttentionScore>,
 }
 
 impl<'a> Reconstruction<'a> {
@@ -46,6 +51,7 @@ impl<'a> Reconstruction<'a> {
             chats,
             query,
             memo: HashMap::new(),
+            attention_scores: HashMap::new(),
         }
     }
 
@@ -98,8 +104,11 @@ impl<'a> Reconstruction<'a> {
         Ok(Some(found))
     }
 
-    fn seeds(&self) -> Result<Vec<Record>> {
+    fn seeds(&mut self) -> Result<Vec<Record>> {
         let q = self.query;
+        if matches!(q.policy().mode(), Mode::Attention | Mode::Spreading) {
+            return self.attention_seeds();
+        }
         let expression = fts_query(q.text());
         let mut rows: Vec<(f64, Record)> = Vec::new();
         for (id, name) in &self.chats {
@@ -120,6 +129,121 @@ impl<'a> Reconstruction<'a> {
             .take(q.policy().seeds() as usize)
             .map(|(_, r)| r)
             .collect())
+    }
+
+    fn attention_seeds(&mut self) -> Result<Vec<Record>> {
+        let q = self.query;
+        let expression = fts_query(q.text());
+        let mut pool: Vec<Record> = Vec::new();
+        let mut seen: HashSet<i64> = HashSet::new();
+        for (id, name) in &self.chats {
+            let mut rows = self
+                .store
+                .lexical_limit((*id, name), q, &expression, ATTENTION_LEXICAL_POOL)?;
+            rows.extend(
+                self.store
+                    .recent_limit((*id, name), q, ATTENTION_RECENT_POOL)?,
+            );
+            for (_, record) in rows {
+                if seen.insert(record.seq()) {
+                    pool.push(record);
+                }
+            }
+        }
+        let scores = score_pool(q, &pool);
+        let mut ranked: Vec<(f64, Record)> = pool
+            .into_iter()
+            .zip(scores)
+            .filter(|(_, s)| !s.matched_terms().is_empty())
+            .map(|(r, s)| {
+                let total = s.total();
+                self.attention_scores.insert(r.seq(), s);
+                (total, r)
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.1.seq().cmp(&a.1.seq()))
+        });
+        if q.policy().mode() == Mode::Spreading {
+            ranked = self.spread(ranked)?;
+        }
+        Ok(ranked
+            .into_iter()
+            .take(q.policy().seeds() as usize)
+            .map(|(_, r)| r)
+            .collect())
+    }
+
+    /// Deterministic spreading activation: each ranked seed sends
+    /// activation along its declared links, decaying by half per
+    /// hop, up to the policy hop limit. Linked records join the
+    /// ranking even with no lexical match; their score explains
+    /// exactly how much came from activation.
+    fn spread(
+        &mut self,
+        ranked: Vec<(f64, Record)>,
+    ) -> Result<Vec<(f64, Record)>> {
+        let hops = self.query.policy().hops();
+        let mut by_seq: HashMap<i64, (f64, Record)> = HashMap::new();
+        let mut order: Vec<i64> = Vec::new();
+        for (total, record) in &ranked {
+            by_seq.insert(record.seq(), (*total, record.clone()));
+            order.push(record.seq());
+        }
+        let sources: Vec<(f64, Record)> = ranked
+            .iter()
+            .take(self.query.policy().seeds() as usize)
+            .cloned()
+            .collect();
+        let mut frontier: Vec<(f64, Record, i64)> =
+            sources.into_iter().map(|(t, r)| (t.max(0.0), r, 0)).collect();
+        let mut visited: HashSet<(i64, i64)> = HashSet::new();
+        while let Some((energy, record, level)) = frontier.pop() {
+            if level >= hops || energy <= 0.0 {
+                continue;
+            }
+            for key in record.evidence().links().to_vec() {
+                let Some(linked) = self.resolve(&key)? else {
+                    continue;
+                };
+                let amount = energy * 0.5_f64.powi((level + 1) as i32);
+                if !visited.insert((linked.seq(), level + 1)) {
+                    continue;
+                }
+                match by_seq.get_mut(&linked.seq()) {
+                    Some((total, _)) => {
+                        *total += amount;
+                        if let Some(score) =
+                            self.attention_scores.get_mut(&linked.seq())
+                        {
+                            score.add_activation(amount);
+                        }
+                    }
+                    None => {
+                        let mut score =
+                            score_pool(self.query, std::slice::from_ref(&linked))
+                                .into_iter()
+                                .next()
+                                .unwrap();
+                        score.add_activation(amount);
+                        by_seq.insert(linked.seq(), (score.total(), linked.clone()));
+                        order.push(linked.seq());
+                        self.attention_scores.insert(linked.seq(), score);
+                    }
+                }
+                frontier.push((energy, linked, level + 1));
+            }
+        }
+        let mut out: Vec<(f64, Record)> =
+            order.into_iter().map(|seq| by_seq.remove(&seq).unwrap()).collect();
+        out.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.1.seq().cmp(&a.1.seq()))
+        });
+        Ok(out)
     }
 
     fn admit(items: &Ordered, selected: &mut Ordered, remaining: i64) -> (i64, bool) {
@@ -169,7 +293,10 @@ impl<'a> Reconstruction<'a> {
 
     fn candidates(&mut self, selected: &mut Ordered, mut remaining: i64) -> Result<(i64, bool)> {
         let mut failed = false;
-        let validate = matches!(self.query.policy().mode(), Mode::Temporal | Mode::Graph);
+        let validate = matches!(
+            self.query.policy().mode(),
+            Mode::Temporal | Mode::Graph | Mode::Attention | Mode::Spreading
+        );
         for seed in self.seeds()? {
             let mut record = seed;
             if validate && !record.evidence().key().is_empty() {
@@ -208,10 +335,25 @@ impl<'a> Reconstruction<'a> {
         } else {
             "evidence_available"
         };
-        Ok(SearchResult::new(
-            selected.values(),
-            state.into(),
-            budget - remaining,
-        ))
+        let records = selected.values();
+        let mut result = SearchResult::new(records.clone(), state.into(), budget - remaining);
+        if matches!(self.query.policy().mode(), Mode::Attention | Mode::Spreading)
+            && !records.is_empty()
+        {
+            let fallback = score_pool(self.query, &records);
+            let mut scores: Vec<AttentionScore> = records
+                .iter()
+                .zip(fallback)
+                .map(|(r, f)| {
+                    self.attention_scores
+                        .get(&r.seq())
+                        .cloned()
+                        .unwrap_or(f)
+                })
+                .collect();
+            apply_softmax(&mut scores);
+            result.set_scores(scores);
+        }
+        Ok(result)
     }
 }

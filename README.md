@@ -39,8 +39,38 @@ together.
   enforced on every read and write.
 - Temporal queries (`at`, `known` snapshot), supersession by key,
   graph expansion over evidence links with hop limits, required-term
-  checks, and explicit search policies (bm25 / recent / temporal / graph).
+  checks, and explicit search policies (bm25 / recent / temporal / graph / attention / spreading).
 - `forget` with secure-delete (connection pragma + FTS config).
+- Opt-in attention-inspired ranking (`Mode::Attention`): the query is
+  Q, each memory's key/id/chat/links are its K, and the stored body is
+  its V. A deterministic, explainable score (Arabic/English
+  normalization, a small declared synonym table, trigram similarity,
+  phrase, recency, supersession penalty) ranks whole records and
+  returns per-record score components plus a softmax weight. Bodies
+  are never blended or rewritten, and existing modes keep their exact
+  previous behavior. On the declared evaluation set in
+  `mt-anie-core/tests/attention_tests.rs` (18 labeled queries, 37
+  memories), recall@5 moved 0.278 -> 1.000 and MRR 0.241 -> 0.880
+  versus BM25; on 6 bridge questions needing two linked memories,
+  both-ends@5 was 6/6 versus 4/6 for BM25. These are small declared
+  sets, not a general quality claim.
+- Spreading activation (`Mode::Spreading`): attention ranking plus
+  deterministic activation along declared evidence links, decaying by
+  half per hop within the policy hop limit. Linked memories surface
+  even with no lexical match, and each score explains its activation
+  component. On a declared hard bridge set (6 questions whose bridge
+  memory shares no query term), both-ends@5 moved 0/6 -> 6/6 versus
+  attention ranking alone.
+- Bitemporal reads: `Query::as_of(valid_at, recorded_seq)` names the
+  two time axes explicitly, and `Memory::history` returns every
+  recorded version of a key; supersession never deletes history.
+- Reciprocal Rank Fusion (`rrf_fuse`, `Memory::search_fused`) to
+  combine MT-ANIE ranking with an external ranking such as RAG
+  results, deterministically and with per-hit source tracking.
+- Process-local fork (`Memory::fork`): try a branch of new evidence
+  in an overlay, search base + overlay, then merge or discard.
+  Merge reports entries whose key advanced in the base after the
+  fork point instead of silently overwriting them.
 - Byte-identical behavior to the reference Python core on a 71-line
   golden parity suite, including CPython 3.12 Unicode word/space
   classification (vocalised Arabic included), checked by differential

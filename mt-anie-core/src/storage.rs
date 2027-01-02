@@ -268,10 +268,51 @@ impl Storage {
         rows.first().map(|r| Self::record(name, r, 0)).transpose()
     }
 
+    /// All recorded versions of one key in one chat, in recorded
+    /// (seq) order. Supersession never deletes history.
+    pub(crate) fn history(
+        &self,
+        pair: (i64, &str),
+        key: &str,
+    ) -> Result<Vec<Record>> {
+        let (chat_id, name) = pair;
+        let rows = self.db.query(
+            &format!(
+                "SELECT {COLS} FROM event WHERE chat=? AND key=? ORDER BY seq"
+            ),
+            &[Param::Int(chat_id), Param::Text(key)],
+        )?;
+        rows.iter()
+            .map(|r| Self::record(name, r, 0))
+            .collect()
+    }
+
+    pub(crate) fn max_seq(&self, pair: (i64, &str)) -> Result<i64> {
+        let (chat_id, _) = pair;
+        let rows = self.db.query(
+            "SELECT COALESCE(MAX(seq),0) FROM event WHERE chat=?",
+            &[Param::Int(chat_id)],
+        )?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.values.first())
+            .and_then(Value::as_int)
+            .unwrap_or(0))
+    }
+
     pub(crate) fn recent(
         &self,
         pair: (i64, &str),
         q: &Query,
+    ) -> Result<Vec<(f64, Record)>> {
+        self.recent_limit(pair, q, q.policy().seeds())
+    }
+
+    pub(crate) fn recent_limit(
+        &self,
+        pair: (i64, &str),
+        q: &Query,
+        limit: i64,
     ) -> Result<Vec<(f64, Record)>> {
         let (chat_id, name) = pair;
         let rows = self.db.query(
@@ -283,7 +324,7 @@ impl Storage {
                 Param::Int(chat_id),
                 Param::Int(q.at()),
                 Param::Int(q.known()),
-                Param::Int(q.policy().seeds()),
+                Param::Int(limit),
             ],
         )?;
         rows.iter()
@@ -299,6 +340,16 @@ impl Storage {
         pair: (i64, &str),
         q: &Query,
         expression: &str,
+    ) -> Result<Vec<(f64, Record)>> {
+        self.lexical_limit(pair, q, expression, q.policy().seeds())
+    }
+
+    pub(crate) fn lexical_limit(
+        &self,
+        pair: (i64, &str),
+        q: &Query,
+        expression: &str,
+        limit: i64,
     ) -> Result<Vec<(f64, Record)>> {
         if expression.is_empty() {
             return Ok(Vec::new());
@@ -318,7 +369,7 @@ impl Storage {
                 Param::Int(chat_id),
                 Param::Int(q.at()),
                 Param::Int(q.known()),
-                Param::Int(q.policy().seeds()),
+                Param::Int(limit),
             ],
         )?;
         rows.iter()
