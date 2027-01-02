@@ -12,6 +12,8 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+mod forks;
+
 /// MT-ANIE V1 memory. one trusted Store object/SQLite connection per thread.
 pub struct Memory {
     store: Storage,

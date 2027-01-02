@@ -140,3 +140,44 @@ fn losing_either_grant_or_switching_tenants_denies_every_branch_operation() {
     }
     assert!(m.search_fork(&a, &f, &query(99)).unwrap().ids().is_empty());
 }
+
+fn sql(path: &Path, script: &str) {
+    let ok = Command::new("python3").args(["-c",
+        "import sqlite3,sys; sqlite3.connect(sys.argv[1]).executescript(sys.argv[2])"])
+        .arg(path).arg(script).status().unwrap();
+    assert!(ok.success());
+}
+
+#[test]
+fn later_write_failure_rolls_back_fts_events_and_branch_removal() {
+    let db = path();
+    let a = acl();
+    let mut m = Memory::open(&db).unwrap();
+    let mut f = m.fork(&a, "a", "trial").unwrap();
+    m.put_fork(&a, &mut f, &ev("x", "orchard", "key")).unwrap();
+    m.put_fork(&a, &mut f, &ev("y", "cedar key", "")).unwrap();
+    sql(&db, "CREATE TRIGGER abort_y BEFORE INSERT ON event WHEN new.uid='y'
+        BEGIN SELECT RAISE(ABORT,'stop'); END;");
+    assert!(m.merge_fork(&a, &f).is_err());
+    assert!(m.search(&a, &query(99)).unwrap().ids().is_empty());
+    assert!(m.search(&a, &Query::simple("orchard").unwrap()).unwrap().ids().is_empty());
+    sql(&db, "DROP TRIGGER abort_y;");
+    assert_eq!(m.merge_fork(&a, &f).unwrap(), MergeOutcome::Merged(vec![1, 2]));
+    assert_eq!(m.derived_links(&a, "a", 2, &query(99)).unwrap().len(), 2);
+}
+
+#[test]
+fn old_rows_are_not_silently_reindexed_in_a_fork() {
+    let db = path();
+    let a = acl();
+    let mut m = Memory::open(&db).unwrap();
+    m.put_batch(&a, &[ev("a", "archive", "key"), ev("b", "orchard key", "")]).unwrap();
+    drop(m);
+    sql(&db, "DROP TABLE anie_link;");
+    let mut m = Memory::open(&db).unwrap();
+    let q = Query::new("orchard", 12, 99, vec![], SearchPolicy::new(Mode::Linked, 200, 1, 2).unwrap()).unwrap();
+    let f = m.fork(&a, "a", "old").unwrap();
+    let parent = m.search(&a, &q).unwrap();
+    assert_eq!(parent.ids(), ["b"]);
+    assert_eq!(m.search_fork(&a, &f, &q).unwrap(), parent);
+}

@@ -24,7 +24,4 @@ jobs:
           python3 --version
           python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
       - name: Full gate
-        run: |
-          cargo test --release -p mt-anie-core --lib durable_fork_namespace || failed=1
-          cargo test --release -p mt-anie-core --test forks || failed=1
-          exit "${failed:-0}"
+        run: ./ci.sh

@@ -20,6 +20,7 @@ pub use attention::AttentionScore;
 pub use memory::{GroupedMemory, Memory};
 pub use sqlite::sqlite_version;
 pub use storage::derived::{DerivedLink, LinkReason};
+pub use storage::forks::{ConflictReason, Fork, ForkConflict, MergeOutcome};
 pub use types::{
     Access, Error, Evidence, Mode, Query, Record, Result, SearchPolicy, SearchResult,
 };

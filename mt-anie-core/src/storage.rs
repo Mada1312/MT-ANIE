@@ -9,6 +9,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 pub(crate) mod derived;
+pub(crate) mod forks;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS chat (
@@ -39,6 +40,7 @@ impl Storage {
         Self::apply_connection_pragmas(&db)?;
         db.exec_script(SCHEMA)?;
         db.exec_script(derived::SCHEMA)?;
+        db.exec_script(forks::SCHEMA)?;
         Ok(Self {
             db,
             pending: None,
