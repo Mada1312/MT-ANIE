@@ -63,3 +63,26 @@ fn stale_full_text_matches_never_supply_unrelated_evidence() {
     s.db.exec_script("UPDATE event SET body='orchard'").unwrap();
     assert_eq!(s.lexical((id, "a"), &q, "orchard").unwrap().len(), 1);
 }
+
+#[test]
+fn fresh_writes_persist_reasons_without_mutating_the_event() {
+    let path = tempdb("derived");
+    let mut s = Storage::open(&path).unwrap();
+    let first = Evidence::new("a1", "a", "روان", "team", 1, vec![]).unwrap();
+    let old = Evidence::new("a2", "a", "old", "policy", 2, vec![]).unwrap();
+    let new = Evidence::new("a3", "a", "team team", "policy", 3, vec![]).unwrap();
+    for e in [&first, &old, &new, &new] {
+        s.tx(true, |s| s.put("alpha", e)).unwrap();
+    }
+    drop(s);
+    let s = Storage::open(&path).unwrap();
+    let edges = s.db.query("SELECT reason,target FROM anie_link WHERE source=3 ORDER BY reason", &[])
+        .expect("persisted write-time link index");
+    let got: Vec<_> = edges.iter().map(|r| (r.values[0].as_text().unwrap().unwrap(),
+        r.values[1].as_int().unwrap())).collect();
+    assert_eq!(got, [("conversation", 2), ("key", 1), ("supersedes", 2)]);
+    let q = Query::new("", 9, 9, vec![], SearchPolicy::default()).unwrap();
+    assert_eq!(s.head((1, "a"), "policy", &q).unwrap().unwrap().evidence(), &new);
+    s.forget("alpha", "a").unwrap();
+    assert!(s.db.query("SELECT 1 FROM anie_link", &[]).unwrap().is_empty());
+}
