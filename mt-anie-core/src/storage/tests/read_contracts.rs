@@ -86,3 +86,23 @@ fn fresh_writes_persist_reasons_without_mutating_the_event() {
     s.forget("alpha", "a").unwrap();
     assert!(s.db.query("SELECT 1 FROM anie_link", &[]).unwrap().is_empty());
 }
+
+#[test]
+fn durable_fork_namespace_is_separate_and_forget_cascades() {
+    let path = tempdb("fork-tables");
+    let mut s = Storage::open(&path).unwrap();
+    s.tx(true, |s| s.put("alpha", &ev("start", "parent"))).unwrap();
+    s.db.exec_script(
+        "INSERT INTO anie_fork(chat,name,base) VALUES(1,'trial',1);
+         INSERT INTO anie_stage(branch,ordinal,uid,body,key,effective,links)
+         VALUES(1,1,'new','proposed','k',2,'[]');"
+    ).expect("durable staged namespace");
+    drop(s);
+    let mut s = Storage::open(&path).unwrap();
+    assert_eq!(s.db.query("SELECT 1 FROM anie_stage", &[]).unwrap().len(), 1);
+    assert_eq!(s.db.query("SELECT 1 FROM event", &[]).unwrap().len(), 1);
+    s.tx(true, |s| s.forget("alpha", "a")).unwrap();
+    for table in ["anie_stage", "anie_fork"] {
+        assert!(s.db.query(&format!("SELECT 1 FROM {table}"), &[]).unwrap().is_empty());
+    }
+}

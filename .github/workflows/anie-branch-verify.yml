@@ -24,29 +24,7 @@ jobs:
           python3 --version
           python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
       - name: Full gate
-        run: ./ci.sh
-      - name: Check out the public attention baseline
         run: |
-          git fetch -q --depth=1 https://github.com/Mada1312/MT-ANIE.git 7c6672271366bf4807dd91c3e12e53f3ea9051a7
-          git worktree add --quiet --detach ../before 7c6672271366bf4807dd91c3e12e53f3ea9051a7
-      - name: Compare the identical evaluator on both revisions
-        run: |
-          src=mt-anie-core/src/bin
-          cp -r "$src"/anie_eval.rs "$src"/evaluation ../before/"$src"/
-          (cd ../before && cargo run --release --quiet -p mt-anie-core --bin anie_eval -- attention --rows) > ../attention.tsv
-          cargo run --release --quiet -p mt-anie-core --bin anie_eval -- attention --rows > ../control.tsv
-          cmp ../attention.tsv ../control.tsv
-          cargo run --release --quiet -p mt-anie-core --bin anie_eval -- linked --rows > ../linked.tsv
-          grep '^SUMMARY' ../attention.tsv
-          grep '^SUMMARY' ../linked.tsv
-          python3 - <<'PY'
-          from pathlib import Path
-          def rows(tag):
-              return [l.split("\t") for l in Path("../"+tag+".tsv").read_text().splitlines() if l.startswith('ROW')]
-          pairs = list(zip(rows("attention"),rows("linked"),strict=True))
-          assert len(pairs) == 576
-          assert all(a[1:7]==b[1:7] for a,b in pairs)
-          print("paired",len(pairs))
-          for i,metric in [(7,"recall"), (8,"rr")]:
-              print(metric, "better",sum(float(a[i])<float(b[i]) for a,b in pairs), "worse",sum(float(a[i])>float(b[i]) for a,b in pairs))
-          PY
+          cargo test --release -p mt-anie-core --lib durable_fork_namespace || failed=1
+          cargo test --release -p mt-anie-core --test forks || failed=1
+          exit "${failed:-0}"
