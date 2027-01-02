@@ -1,0 +1,27 @@
+name: MT-ANIE V1 branch verification
+on:
+  push:
+    branches: ["contrib/anie-v1-evidence-forks"]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_NET_OFFLINE: "true"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Check out public revision
+        run: |
+          git init -q .
+          git fetch -q --depth=1 https://github.com/Mada1312/MT-ANIE.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Tool versions
+        run: |
+          rustc --version
+          cargo --version
+          python3 --version
+          python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+      - name: Full gate
+        run: ./ci.sh
