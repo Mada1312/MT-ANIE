@@ -4,7 +4,7 @@ use std::process::Command;
 
 #[test]
 fn labels_cover_both_languages_versions_and_complete_paths() {
-    let binary = option_env!("CARGO_BIN_EXE_anie_eval").expect("evaluation binary");
+    let binary = env!("CARGO_BIN_EXE_anie_eval");
     let output = Command::new(binary).arg("--labels").output().unwrap();
     assert!(output.status.success());
     let labels = String::from_utf8(output.stdout).unwrap();
