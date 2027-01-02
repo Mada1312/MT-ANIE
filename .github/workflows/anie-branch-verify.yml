@@ -34,7 +34,7 @@ jobs:
             exit 1
           fi
           grep 'derived_lookup_does_not_walk_prior_events_in_the_chat .* FAILED' ../plan-red.log
-          grep 'QueryStopped' ../plan-red.log
+          grep 'Sqlite("interrupted")' ../plan-red.log
           git restore -- "$file"
           git diff --exit-code
       - name: Full gate
