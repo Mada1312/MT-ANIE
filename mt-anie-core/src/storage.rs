@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 
+pub(crate) mod derived;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS chat (
  id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, name TEXT NOT NULL,
@@ -36,6 +38,7 @@ impl Storage {
         let db = Connection::open(path)?;
         Self::apply_connection_pragmas(&db)?;
         db.exec_script(SCHEMA)?;
+        db.exec_script(derived::SCHEMA)?;
         Ok(Self {
             db,
             pending: None,
@@ -207,6 +210,7 @@ impl Storage {
                 Param::Text(&links),
             ],
         )?;
+        self.derive(chat_id, seq, e)?;
         if self.grouped {
             if let Some(pending) = &mut self.pending {
                 pending

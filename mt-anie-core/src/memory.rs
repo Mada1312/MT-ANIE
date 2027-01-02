@@ -49,6 +49,23 @@ impl Memory {
             .tx(true, |store| entries.iter().map(|e| store.put(&tenant, e)).collect())
     }
 
+    /// Explain historical write-time links, checking both ends in the same snapshot.
+    pub fn derived_links(
+        &mut self,
+        access: &Access,
+        chat: &str,
+        source: i64,
+        query: &Query,
+    ) -> Result<Vec<crate::DerivedLink>> {
+        if !access.read().iter().any(|name| name == chat) {
+            return Err(Error::Permission("conversation not readable".into()));
+        }
+        self.store.tx(false, |s| match s.chat(access.tenant(), chat, false)? {
+            None => Ok(Vec::new()),
+            Some(id) => s.derived((id, chat), source, query),
+        })
+    }
+
     pub fn search(&mut self, access: &Access, query: &Query) -> Result<SearchResult> {
         let tenant = access.tenant().to_string();
         let read = access.read().to_vec();

@@ -6,6 +6,8 @@ use crate::storage::{fts_query, Storage};
 use crate::types::{Mode, Query, Record, Result, SearchResult};
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod linked;
+
 pub(crate) const MAX_GRAPH_RECORDS: usize = 128;
 /// Bounded candidate pools for attention ranking, per conversation.
 const ATTENTION_LEXICAL_POOL: i64 = 128;
@@ -106,7 +108,7 @@ impl<'a> Reconstruction<'a> {
 
     fn seeds(&mut self) -> Result<Vec<Record>> {
         let q = self.query;
-        if q.policy().mode() == Mode::Attention {
+        if matches!(q.policy().mode(), Mode::Attention | Mode::Linked) {
             return self.attention_seeds();
         }
         let expression = fts_query(q.text());
@@ -222,7 +224,7 @@ impl<'a> Reconstruction<'a> {
         let mut failed = false;
         let validate = matches!(
             self.query.policy().mode(),
-            Mode::Temporal | Mode::Graph | Mode::Attention
+            Mode::Temporal | Mode::Graph | Mode::Attention | Mode::Linked
         );
         for seed in self.seeds()? {
             let mut record = seed;
@@ -234,6 +236,21 @@ impl<'a> Reconstruction<'a> {
                     }
                     Some(r) => record = r,
                 }
+            }
+            if self.query.policy().mode() == Mode::Linked {
+                if selected.len() >= MAX_GRAPH_RECORDS {
+                    break;
+                }
+                if !selected.contains(record.seq()) {
+                    if record.cost() > remaining {
+                        failed = true;
+                        continue;
+                    }
+                    remaining -= record.cost();
+                    selected.insert(record.clone());
+                }
+                remaining = self.spread(record, selected, remaining)?;
+                continue;
             }
             let block = match self.block(&record)? {
                 None => {
@@ -264,7 +281,7 @@ impl<'a> Reconstruction<'a> {
         };
         let records = selected.values();
         let mut result = SearchResult::new(records.clone(), state.into(), budget - remaining);
-        if self.query.policy().mode() == Mode::Attention && !records.is_empty() {
+        if matches!(self.query.policy().mode(), Mode::Attention | Mode::Linked) && !records.is_empty() {
             let fallback = score_pool(self.query, &records);
             let mut scores: Vec<AttentionScore> = records
                 .iter()

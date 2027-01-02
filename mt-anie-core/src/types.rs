@@ -190,6 +190,8 @@ pub enum Mode {
     /// Attention-inspired explainable ranking (see attention.rs).
     /// Opt-in: existing modes keep their exact previous behavior.
     Attention,
+    /// Attention seeds and bounded, opt-in evidence traversal.
+    Linked,
 }
 
 impl Mode {
@@ -200,6 +202,7 @@ impl Mode {
             "temporal" => Ok(Mode::Temporal),
             "graph" => Ok(Mode::Graph),
             "attention" => Ok(Mode::Attention),
+            "linked" => Ok(Mode::Linked),
             _ => Err(value("invalid policy")),
         }
     }
@@ -426,7 +429,7 @@ impl SearchResult {
         self.units
     }
     /// Explainable attention scores aligned with `records()`.
-    /// Empty unless the query policy mode is `Mode::Attention`.
+    /// Available for Attention and Linked. Linked orders by traversal, not score.
     pub fn scores(&self) -> &[crate::attention::AttentionScore] {
         &self.scores
     }
