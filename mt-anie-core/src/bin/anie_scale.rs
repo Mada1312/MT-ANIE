@@ -31,6 +31,7 @@ fn main() {
         let mut selective = Vec::new();
         let mut broad = Vec::new();
         let mut returned = 0;
+        let mut verified_paths = 0usize;
         for i in 0..warm + samples {
             let group = (i * 7919 + 37) % (n / 4);
             let ticket = format!("ticket{group}");
@@ -41,6 +42,16 @@ fn main() {
                 let result = db.search(a, &q).unwrap();
                 let elapsed = start.elapsed().as_nanos();
                 assert!(!result.records().is_empty());
+                if text == ticket {
+                    let ids = result.ids();
+                    let base = group * 4;
+                    assert_eq!(ids[0], format!("r{}", base + 2));
+                    if name == "linked" {
+                        assert_eq!(ids[1], format!("r{}", base + 1));
+                        assert_eq!(ids[2], format!("r{}", base + 3));
+                        verified_paths += usize::from(i >= warm);
+                    }
+                }
                 if i >= warm {
                     times.push(elapsed);
                     returned += result.records().len();
@@ -49,7 +60,7 @@ fn main() {
         }
         print_times("selective", selective);
         print_times("broad", broad);
-        println!("RETURNED records={returned}");
+        println!("RETURNED records={returned} verified_paths={verified_paths}");
     });
 }
 

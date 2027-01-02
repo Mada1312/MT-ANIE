@@ -265,6 +265,16 @@ impl GroupedMemory {
         self.inner.search(access, query)
     }
 
+    pub fn derived_links(
+        &mut self,
+        access: &Access,
+        chat: &str,
+        source: i64,
+        query: &Query,
+    ) -> Result<Vec<crate::DerivedLink>> {
+        self.inner.derived_links(access, chat, source, query)
+    }
+
     pub fn forget(&mut self, access: &Access, conversation: &str) -> Result<()> {
         self.inner.forget(access, conversation)
     }

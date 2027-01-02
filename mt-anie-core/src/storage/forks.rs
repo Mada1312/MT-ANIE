@@ -73,7 +73,16 @@ impl Fork {
         let revision = int(3)?;
         let base = int(1)?;
         let generation = row.values[2].as_text()?.ok_or_else(invalid)?;
-        if base < 0 || revision != int(4)? || revision > 2048 || generation.len() != 32 {
+        if base < 0 || revision != int(4)? || revision > 2048
+            || generation.len() != 32 || base.checked_add(revision).is_none()
+        {
+            return Err(invalid());
+        }
+        // A nonexistent cut would hide post-fork edits during conflict checks.
+        if base != 0 && s.db.query(
+            "SELECT 1 FROM event WHERE chat=? AND seq=?",
+            &[Param::Int(parent), Param::Int(base)],
+        )?.is_empty() {
             return Err(invalid());
         }
         Ok(Self {

@@ -39,8 +39,18 @@ CREATE INDEX IF NOT EXISTS anie_link_target ON anie_link(target);
 fn references(e: &Evidence) -> Vec<&str> {
     let mut keys = Vec::new();
     let mut rest = e.body();
+    let mut can_quote = true;
     while !rest.is_empty() && keys.len() < MAX_TERMS {
-        let part = if let Some((key, tail)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]")) {
+        // A failed delimiter search proves that no suffix can close
+        // another quote. Do not rescan a long run of opening brackets.
+        let mut quoted = None;
+        if can_quote {
+            if let Some(suffix) = rest.strip_prefix("[[") {
+                quoted = suffix.split_once("]]");
+                can_quote = quoted.is_some();
+            }
+        }
+        let part = if let Some((key, tail)) = quoted {
             rest = tail;
             key
         } else {

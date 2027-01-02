@@ -37,8 +37,8 @@ impl Reconstruction<'_> {
     }
 
     pub(super) fn spread(&mut self, seed: Record, selected: &mut Ordered, mut units: i64) -> Result<i64> {
+        let mut visited = HashSet::from([seed.seq()]);
         let mut queue = VecDeque::from([(seed, 0)]);
-        let mut queued = HashSet::new();
         while let Some((item, depth)) = queue.pop_front() {
             if units == 0 || selected.len() >= MAX_GRAPH_RECORDS {
                 break;
@@ -47,14 +47,21 @@ impl Reconstruction<'_> {
                 continue;
             }
             for record in self.neighbors(&item)? {
-                if selected.len() + queue.len() >= MAX_GRAPH_RECORDS {
+                if selected.len() >= MAX_GRAPH_RECORDS {
                     break;
                 }
-                if selected.contains(record.seq()) || record.cost() > units || !queued.insert(record.seq()) {
+                if !visited.insert(record.seq()) {
                     continue;
                 }
-                units -= record.cost();
-                selected.insert(record.clone());
+                // Admission is global, traversal depth belongs to this seed.
+                if !selected.contains(record.seq()) {
+                    let cost = record.cost();
+                    if cost > units {
+                        continue;
+                    }
+                    units -= cost;
+                    selected.insert(record.clone());
+                }
                 queue.push_back((record, depth + 1));
             }
         }

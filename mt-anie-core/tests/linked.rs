@@ -112,7 +112,9 @@ fn grouped_writes_bound_key_mentions_and_preserve_declared_links() {
     let e = Evidence::new("s", "a", "quartz k0 k1 k2 k3 k4 k5 k6 k7 k8", "root", 2,
         vec!["k9".into()]).unwrap();
     rows.push(e.clone());
-    m.put_batch(&a, &rows).unwrap();
+    let ids = m.put_batch(&a, &rows).unwrap();
+    let links = m.derived_links(&a, "a", ids[10], &query("", 0, 4, 99)).unwrap();
+    assert_eq!(links.iter().filter(|l| l.reason == LinkReason::Key).count(), 6);
     let r = m.search(&a, &query("quartz", 1, 4, 99)).unwrap();
     assert_eq!(r.ids(), ["s", "k9", "k0", "k1", "k2", "k3", "k4", "k5"]);
     assert_eq!(r.records()[0].evidence(), &e);
