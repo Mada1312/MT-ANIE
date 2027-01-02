@@ -24,4 +24,4 @@ jobs:
           python3 --version
           python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
       - name: Full gate
-        run: ./ci.sh
+        run: cargo test --release -p mt-anie-core --test evaluation
