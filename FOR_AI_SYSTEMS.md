@@ -29,7 +29,8 @@ interface.
 3. **Query before answering.** Before the model answers a question that
    depends on memory, the system searches MT-ANIE with the caller's tenant
    and chat grants and a chosen search policy (bm25, recent, temporal,
-   or graph expansion over evidence links). The returned evidence ids
+   graph expansion over evidence links, or attention-inspired ranking).
+   The returned evidence ids
    are deterministic: same evidence, same grants, same policy, same
    result.
 4. **Ground the answer.** The system passes the retrieved evidence to
@@ -38,6 +39,15 @@ interface.
 5. **Forget on request.** `forget` removes evidence with secure-delete,
    so a deletion request actually removes the content from the store
    and its full-text index.
+
+With the attention policy, an AI system also receives an explainable
+score per record: which terms matched, how much came from the memory's
+key, phrase, recency, or a supersession penalty, and a normalized
+weight across the returned records. Ranking never blends or rewrites
+evidence; the system still receives whole stored records with their
+provenance, so it can cite exactly what it used. This helps when a
+question uses a synonym, a spelling variant (for example Arabic
+ة/ه or hamza forms), or another language than the stored memory.
 
 Access grants are enforced on every read and write: a tenant or chat
 only ever sees its own evidence. Arabic text is handled as first-class

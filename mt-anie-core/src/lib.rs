@@ -7,6 +7,7 @@
 //! (storage, sqlite FFI, JSON, reconstruction) are crate-private so
 //! invariants cannot be bypassed from outside.
 
+mod attention;
 mod links_json;
 mod memory;
 mod reconstruct;
@@ -15,6 +16,7 @@ mod storage;
 mod types;
 mod unicode_tables;
 
+pub use attention::AttentionScore;
 pub use memory::{GroupedMemory, Memory};
 pub use sqlite::sqlite_version;
 pub use types::{

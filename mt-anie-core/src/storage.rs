@@ -273,6 +273,15 @@ impl Storage {
         pair: (i64, &str),
         q: &Query,
     ) -> Result<Vec<(f64, Record)>> {
+        self.recent_limit(pair, q, q.policy().seeds())
+    }
+
+    pub(crate) fn recent_limit(
+        &self,
+        pair: (i64, &str),
+        q: &Query,
+        limit: i64,
+    ) -> Result<Vec<(f64, Record)>> {
         let (chat_id, name) = pair;
         let rows = self.db.query(
             &format!(
@@ -283,7 +292,7 @@ impl Storage {
                 Param::Int(chat_id),
                 Param::Int(q.at()),
                 Param::Int(q.known()),
-                Param::Int(q.policy().seeds()),
+                Param::Int(limit),
             ],
         )?;
         rows.iter()
@@ -299,6 +308,16 @@ impl Storage {
         pair: (i64, &str),
         q: &Query,
         expression: &str,
+    ) -> Result<Vec<(f64, Record)>> {
+        self.lexical_limit(pair, q, expression, q.policy().seeds())
+    }
+
+    pub(crate) fn lexical_limit(
+        &self,
+        pair: (i64, &str),
+        q: &Query,
+        expression: &str,
+        limit: i64,
     ) -> Result<Vec<(f64, Record)>> {
         if expression.is_empty() {
             return Ok(Vec::new());
@@ -318,7 +337,7 @@ impl Storage {
                 Param::Int(chat_id),
                 Param::Int(q.at()),
                 Param::Int(q.known()),
-                Param::Int(q.policy().seeds()),
+                Param::Int(limit),
             ],
         )?;
         rows.iter()

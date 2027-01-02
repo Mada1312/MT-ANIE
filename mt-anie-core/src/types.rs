@@ -187,6 +187,9 @@ pub enum Mode {
     Bm25,
     Temporal,
     Graph,
+    /// Attention-inspired explainable ranking (see attention.rs).
+    /// Opt-in: existing modes keep their exact previous behavior.
+    Attention,
 }
 
 impl Mode {
@@ -196,6 +199,7 @@ impl Mode {
             "bm25" => Ok(Mode::Bm25),
             "temporal" => Ok(Mode::Temporal),
             "graph" => Ok(Mode::Graph),
+            "attention" => Ok(Mode::Attention),
             _ => Err(value("invalid policy")),
         }
     }
@@ -394,11 +398,12 @@ pub(crate) fn fts_words(text: &str) -> Vec<String> {
     words
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchResult {
     records: Vec<Record>,
     state: String,
     units: i64,
+    scores: Vec<crate::attention::AttentionScore>,
 }
 
 impl SearchResult {
@@ -407,6 +412,7 @@ impl SearchResult {
             records,
             state,
             units,
+            scores: Vec::new(),
         }
     }
 
@@ -418,6 +424,14 @@ impl SearchResult {
     }
     pub fn units(&self) -> i64 {
         self.units
+    }
+    /// Explainable attention scores aligned with `records()`.
+    /// Empty unless the query policy mode is `Mode::Attention`.
+    pub fn scores(&self) -> &[crate::attention::AttentionScore] {
+        &self.scores
+    }
+    pub(crate) fn set_scores(&mut self, scores: Vec<crate::attention::AttentionScore>) {
+        self.scores = scores;
     }
     pub fn ids(&self) -> Vec<&str> {
         self.records.iter().map(|r| r.evidence.id()).collect()
