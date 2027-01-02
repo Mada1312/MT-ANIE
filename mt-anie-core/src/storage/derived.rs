@@ -117,10 +117,12 @@ impl Storage {
     }
 
     pub(crate) fn derived(&self, pair: (i64, &str), source: i64, q: &Query) -> Result<Vec<DerivedLink>> {
+        // Drive the join from the (source, ordinal) prefix. A target-first
+        // plan walks chat history before applying the eight-row limit.
         let rows = self.db.query(
             "SELECT l.reason,t.seq,t.uid,t.body,t.key,t.effective,t.links \
-             FROM anie_link l JOIN event s ON s.seq=l.source JOIN event t ON t.seq=l.target \
-             WHERE s.chat=? AND t.chat=s.chat AND s.seq=? AND s.seq<=? AND s.effective<=? \
+             FROM anie_link l CROSS JOIN event s ON s.seq=l.source CROSS JOIN event t ON t.seq=l.target \
+             WHERE s.chat=? AND t.chat=s.chat AND l.source=? AND s.seq<=? AND s.effective<=? \
              AND t.seq<s.seq AND t.effective<=? ORDER BY l.ordinal LIMIT 8",
             &[Param::Int(pair.0), Param::Int(source), Param::Int(q.known()),
               Param::Int(q.at()), Param::Int(q.at())],

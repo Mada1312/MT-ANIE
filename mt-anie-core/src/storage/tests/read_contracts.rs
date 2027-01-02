@@ -106,3 +106,23 @@ fn durable_fork_namespace_is_separate_and_forget_cascades() {
         assert!(s.db.query(&format!("SELECT 1 FROM {table}"), &[]).unwrap().is_empty());
     }
 }
+
+#[test]
+fn derived_lookup_does_not_walk_prior_events_in_the_chat() {
+    let s = Storage::open(&tempdb("bounded-derived-read")).unwrap();
+    let chat = s.chat("alpha", "a", true).unwrap().unwrap();
+    s.db.exec_script(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4096)
+         INSERT INTO event(seq,chat,uid,body,key,effective,links)
+         SELECT i,1,'r'||i,'text','k'||i,1,'[]' FROM n;
+         INSERT INTO anie_link SELECT seq,seq-1,'conversation',0 FROM event WHERE seq>1;",
+    ).unwrap();
+    extern "C" fn stop(_: *mut std::ffi::c_void) -> i32 { 1 }
+    let q = Query::new("", 1, 4096, vec![], SearchPolicy::default()).unwrap();
+    // No pointer is dereferenced or retained and stop cannot panic. Bound
+    // SQLite VM instructions, avoiding hardware-specific timing assertions.
+    unsafe { s.db.set_progress_handler(5000, Some(stop), std::ptr::null_mut()) };
+    let result = s.derived((chat, "a"), 4096, &q);
+    unsafe { s.db.set_progress_handler(0, None, std::ptr::null_mut()) };
+    assert_eq!(result.unwrap()[0].target.seq(), 4095);
+}

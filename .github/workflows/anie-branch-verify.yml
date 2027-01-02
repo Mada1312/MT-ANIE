@@ -23,6 +23,20 @@ jobs:
           cargo --version
           python3 --version
           python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+      - name: Prove the bounded lookup test against the previous join
+        run: |
+          set -eu
+          git fetch -q --depth=1 https://github.com/Mada1312/MT-ANIE.git 8c878b1219c7e3582e85515d6e4d170bdd0e71d5
+          file=mt-anie-core/src/storage/derived.rs
+          git show 8c878b1219c7e3582e85515d6e4d170bdd0e71d5:"$file" > "$file"
+          if cargo test --release -p mt-anie-core --lib derived_lookup_does_not_walk_prior_events_in_the_chat > ../plan-red.log 2>&1; then
+            cat ../plan-red.log
+            exit 1
+          fi
+          grep 'derived_lookup_does_not_walk_prior_events_in_the_chat .* FAILED' ../plan-red.log
+          grep 'QueryStopped' ../plan-red.log
+          git restore -- "$file"
+          git diff --exit-code
       - name: Full gate
         run: |
           FUZZ_TRIALS=1000 ./ci.sh
