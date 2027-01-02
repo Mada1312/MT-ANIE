@@ -8,7 +8,7 @@ fn scale_harness_reports_separate_samples_and_memory() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let report = String::from_utf8(out.stdout).unwrap();
     for marker in [
-        "memories=1000 ", "batches=1 ", "selective n=8 ", "broad n=8 ",
+        "memories=1000 ", "batches=1 ", "verified_paths=8", "selective n=8 ", "broad n=8 ",
         "p50_us=", "p95_us=", "p99_us=", "rss_kib=", "hwm_kib=", "db_bytes=",
     ] {
         assert!(report.contains(marker), "missing {marker} in {report}");

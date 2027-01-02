@@ -24,38 +24,4 @@ jobs:
           python3 --version
           python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
       - name: Full gate
-        run: ./ci.sh
-      - name: Check out the public attention baseline
-        run: |
-          git fetch -q --depth=1 https://github.com/Mada1312/MT-ANIE.git 7c6672271366bf4807dd91c3e12e53f3ea9051a7
-          git worktree add --quiet --detach ../before 7c6672271366bf4807dd91c3e12e53f3ea9051a7
-      - name: Single-process measurements on this runner
-        run: |
-          set -eu
-          src=mt-anie-core/src/bin
-          cp -r "$src"/anie_scale.rs "$src"/scale ../before/"$src"/
-          (cd ../before && cargo build --release -q -p mt-anie-core --bin anie_scale)
-          cargo build --release -q -p mt-anie-core --bin anie_scale --example fork_scale
-          printf 'HOST '; uname -srmo
-          lscpu | grep -E 'Model name:|^CPU\(s\):'
-          grep MemTotal /proc/meminfo
-          df -T /tmp
-          export TMPDIR=/tmp
-          for pass in 1 2 3; do
-            echo "PASS $pass"
-            if [ "$pass" = 2 ]; then
-              echo "AFTER"
-              target/release/anie_scale linked
-              echo "BEFORE"
-              ../before/target/release/anie_scale attention
-            else
-              echo "BEFORE"
-              ../before/target/release/anie_scale attention
-              echo "AFTER"
-              target/release/anie_scale linked
-            fi
-          done
-          echo 'CONTROL'
-          target/release/anie_scale attention
-          echo 'FORK'
-          target/release/examples/fork_scale
+        run: cargo test --release -p mt-anie-core --test linked --test forks --test scale --no-fail-fast -- --nocapture

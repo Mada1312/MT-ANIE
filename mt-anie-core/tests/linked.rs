@@ -117,3 +117,32 @@ fn grouped_writes_bound_key_mentions_and_preserve_declared_links() {
     assert_eq!(r.ids(), ["s", "k9", "k0", "k1", "k2", "k3", "k4", "k5"]);
     assert_eq!(r.records()[0].evidence(), &e);
 }
+
+#[test]
+fn a_pre_admitted_intermediate_is_traversed_once_without_double_charging() {
+    let mut m = Memory::open(Path::new(":memory:")).unwrap();
+    let a = acl("alpha");
+    m.put_batch(&a, &[
+        event("end", "answer", "endkey", 1),
+        event("middle", "endkey", "midkey", 2),
+        event("start", "beacon midkey", "", 3),
+    ]).unwrap();
+    let q = Query::new("beacon", 10, 99, vec!["midkey".into()],
+        SearchPolicy::new(Mode::Linked, 7, 1, 2).unwrap()).unwrap();
+    let result = m.search(&a, &q).unwrap();
+    assert_eq!(result.ids(), ["middle", "start", "end"]);
+    assert_eq!(result.units(), 7);
+}
+
+#[test]
+fn unmatched_openers_preserve_the_last_key_in_a_maximum_length_body() {
+    let mut m = Memory::open(Path::new(":memory:")).unwrap();
+    let a = acl("alpha");
+    let body = format!("{}team", "[".repeat(16380));
+    let started = std::time::Instant::now();
+    m.put(&a, &event("owner", "archive", "team", 1)).unwrap();
+    let seq = m.put(&a, &event("source", &body, "", 2)).unwrap();
+    println!("bracket_probe_us={}", started.elapsed().as_micros());
+    let links = m.derived_links(&a, "a", seq, &query("", 1, 4, 9)).unwrap();
+    assert!(links.iter().any(|l| l.reason == LinkReason::Key && l.target.seq() == 1));
+}

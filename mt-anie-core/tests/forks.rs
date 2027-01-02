@@ -181,3 +181,35 @@ fn old_rows_are_not_silently_reindexed_in_a_fork() {
     assert_eq!(parent.ids(), ["b"]);
     assert_eq!(m.search_fork(&a, &f, &q).unwrap(), parent);
 }
+
+#[test]
+fn malformed_future_cut_cannot_hide_parent_conflicts_after_restart() {
+    let db = path();
+    let a = acl();
+    let mut m = Memory::open(&db).unwrap();
+    m.put(&a, &ev("old", "old", "policy")).unwrap();
+    let mut f = m.fork(&a, "a", "branch").unwrap();
+    m.put_fork(&a, &mut f, &ev("child", "edit", "policy")).unwrap();
+    m.put(&a, &ev("live", "changed", "policy")).unwrap();
+    drop(m);
+    sql(&db, "UPDATE anie_fork SET base=999");
+    let mut m = Memory::open(&db).unwrap();
+    assert!(m.open_fork(&a, "a", "branch").is_err());
+    assert_eq!(m.search(&a, &query(99)).unwrap().ids(), ["live", "old"]);
+}
+
+#[test]
+fn branch_sequence_space_is_local_even_when_other_chats_have_later_writes() {
+    let a = acl();
+    let mut m = Memory::open(Path::new(":memory:")).unwrap();
+    m.put(&a, &ev("one", "first", "policy")).unwrap();
+    let other = Evidence::new("two", "b", "hidden", "", 2, vec![]).unwrap();
+    m.put(&a, &other).unwrap();
+    let mut f = m.fork(&a, "a", "local").unwrap();
+    assert_eq!(f.base(), 1);
+    let e = ev("three", "proposed", "policy");
+    assert_eq!(m.put_fork(&a, &mut f, &e).unwrap(), 2);
+    assert_eq!(m.search_fork(&a, &f, &query(2)).unwrap().ids(), ["three", "one"]);
+    assert_eq!(m.put(&a, &e).unwrap(), 3);
+    assert_eq!(m.merge_fork(&a, &f).unwrap(), MergeOutcome::Merged(vec![3]));
+}
