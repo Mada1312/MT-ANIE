@@ -88,6 +88,18 @@ mod tests {
     }
 
     #[test]
+    fn depot_closing_times_are_real_clock_hours() {
+        let (docs, _) = data::corpus();
+        let mut n = 0;
+        for e in docs.iter().filter(|e| e.body().contains("closes at") || e.body().contains("يغلق الساعة")) {
+            let hour: usize = e.body().split_whitespace().last().unwrap().parse().unwrap();
+            assert!(hour < 24, "{}", e.body());
+            n += 1;
+        }
+        assert_eq!(n, 24);
+    }
+
+    #[test]
     fn gold_ids_exist_and_are_visible_in_the_labeled_snapshot() {
         let (docs, cases) = data::corpus();
         assert_eq!(docs.len(), 576);

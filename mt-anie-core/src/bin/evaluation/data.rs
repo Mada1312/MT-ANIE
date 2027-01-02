@@ -31,8 +31,9 @@ pub fn corpus() -> (Vec<Evidence>, Vec<Case>) {
             let id = |suffix: &str| format!("{stem}-{suffix}");
             let middle = id("m");
             let end = id("z");
+            let value = if i % 4 == 0 { 10 + i / 4 } else { 10 + i };
             let fill = |s: &str| s.replace("{}", name).replace('#', &middle)
-                .replace('%', &end).replace('!', &(10 + i).to_string());
+                .replace('%', &end).replace('!', &value.to_string());
             // One third include declared dependencies. The rest only name keys.
             let declared = i % 3 == 0;
             let links = |key: &str| if declared { vec![key.to_owned()] } else { vec![] };
